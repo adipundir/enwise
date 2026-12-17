@@ -246,11 +246,10 @@ function PayInner({
   // Safety net: close the setup modal as soon as wagmi reports connected,
   // even if connectAsync's promise never resolved (a known WalletConnect
   // relay timing issue where the session is established but the promise hangs).
-  useEffect(() => {
-    if (status === "connected" && setupOpen) {
-      setSetupOpen(false);
-    }
-  }, [status, setupOpen]);
+  // Adjusted during render rather than in an effect (react-hooks/set-state-in-effect).
+  if (status === "connected" && setupOpen) {
+    setSetupOpen(false);
+  }
 
   // Eagerly initialize WalletConnect SDK so the modal opens instantly.
   const warmedRef = useRef(false);
