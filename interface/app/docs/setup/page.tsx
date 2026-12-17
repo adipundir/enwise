@@ -1,20 +1,18 @@
 import Link from "next/link";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { auth } from "@/auth";
 
-export default async function SetupDocsPage() {
-  const session = await auth();
-  const primaryHref = session ? "/dashboard" : "/signin";
-  const baseUrl =
-    process.env.PUBLIC_BASE_URL ||
-    process.env.AUTH_URL ||
-    "http://localhost:3000";
+// Prerendered. The base URL is read at build time (and on revalidate), so the
+// fallback is production rather than localhost: the Docker build has no env.
+export const revalidate = 86400;
+
+export default function SetupDocsPage() {
+  const baseUrl = process.env.PUBLIC_BASE_URL || "https://enwise.app";
   const mcpUrl = `${baseUrl}/api/mcp`;
 
   return (
     <div className="flex flex-1 flex-col">
-      <SiteHeader ctaHref={primaryHref} />
+      <SiteHeader />
       <main className="mx-auto w-full max-w-3xl px-6 pt-20 pb-24 sm:pt-24">
         <div className="text-[11px] uppercase tracking-widest text-zinc-500">
           Setup

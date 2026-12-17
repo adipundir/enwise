@@ -1,18 +1,16 @@
 import Link from "next/link";
-import { auth } from "@/auth";
 import { ArbitrumLogo, BaseLogo, EthereumLogo } from "@/components/chain-logos";
 import { RotatingWord } from "@/components/rotating-word";
+import { SessionLink } from "@/components/session-link";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 
-export async function Landing() {
-  const session = await auth();
-  const primaryHref = session ? "/dashboard" : "/signin";
-  const primaryLabel = session ? "Open dashboard" : "Get started";
-
+// Static: no session read here, so `/` can be prerendered. The sign-in /
+// dashboard CTAs are client islands (SessionLink).
+export function Landing() {
   return (
     <div className="flex flex-1 flex-col">
-      <SiteHeader ctaHref={primaryHref} />
+      <SiteHeader />
 
       <main className="flex flex-1 flex-col">
         {/* Hero */}
@@ -38,15 +36,18 @@ export async function Landing() {
           </p>
 
           <div className="mt-10 flex flex-wrap items-center gap-3">
-            <Link
-              href={primaryHref}
+            <SessionLink
+              signedOutLabel="Get started"
+              signedInLabel="Open dashboard"
+              umamiEvent="cta-get-started"
+              umamiLocation="hero"
               className="group inline-flex items-center gap-2 rounded-md bg-zinc-100 px-5 py-2.5 text-sm font-medium text-zinc-950 hover:bg-white"
             >
-              {primaryLabel}
               <ArrowRight />
-            </Link>
+            </SessionLink>
             <Link
               href="#how"
+              data-umami-event="cta-how-it-works"
               className="inline-flex items-center gap-2 rounded-md border border-zinc-800 px-5 py-2.5 text-sm text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900"
             >
               <Dot /> How it works
@@ -191,13 +192,14 @@ export async function Landing() {
               <LiDark>Open source — fork it, self-host, audit the code</LiDark>
             </ul>
 
-            <Link
-              href={primaryHref}
+            <SessionLink
+              signedOutLabel="Get started"
+              umamiEvent="cta-get-started"
+              umamiLocation="pricing"
               className="mt-10 inline-flex items-center gap-2 rounded-md bg-zinc-100 px-5 py-2.5 text-sm font-medium text-zinc-950 hover:bg-white"
             >
-              Get started
               <ArrowRight />
-            </Link>
+            </SessionLink>
           </div>
         </section>
       </main>

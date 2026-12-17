@@ -1,14 +1,7 @@
 import Link from "next/link";
+import { SessionLink } from "@/components/session-link";
 
-export function SiteHeader({
-  ctaHref = "/signin",
-  ctaLabel,
-}: {
-  ctaHref?: string;
-  ctaLabel?: string;
-}) {
-  const label =
-    ctaLabel ?? (ctaHref === "/dashboard" ? "Dashboard" : "Sign in");
+export function SiteHeader() {
   return (
     <header className="w-full">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 sm:py-5">
@@ -37,12 +30,13 @@ export function SiteHeader({
           >
             Setup
           </Link>
-          <Link
-            href={ctaHref}
+          <SessionLink
+            signedOutLabel="Sign in"
+            signedInLabel="Dashboard"
+            umamiEvent="cta-signin"
+            umamiLocation="header"
             className="rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-1.5 text-zinc-100 hover:border-zinc-700 hover:bg-zinc-800"
-          >
-            {label}
-          </Link>
+          />
         </nav>
       </div>
     </header>

@@ -1,5 +1,8 @@
 import { Landing } from "@/components/landing";
 
-export default async function Home() {
+// Prerendered; revalidated daily (the footer shows the current year).
+export const revalidate = 86400;
+
+export default function Home() {
   return <Landing />;
 }
