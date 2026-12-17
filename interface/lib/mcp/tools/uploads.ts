@@ -11,7 +11,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
  * Canonical upload entry point for MCP / Claude callers.
  *
  * Returns a presigned PUT URL the caller uses to send bytes directly to
- * Vercel Blob. The MCP bearer token is consumed when the server validates
+ * the file store. The MCP bearer token is consumed when the server validates
  * the tool call, so the caller never needs to know it; the returned PUT
  * URL carries its own scoped, short-lived credential signed by the server.
  *
@@ -47,19 +47,16 @@ export function registerUploadTools(server: McpServer) {
     {
       title: "Get a presigned URL to upload an invoice attachment",
       description:
-        "Mint a short-lived (30 min) presigned PUT URL for ONE attachment, then PUT the file bytes directly to Vercel Blob. Use this for every receipt, invoice scan, and screenshot you attach to a line item. Files up to 10 MB. Allowed types: PNG, JPEG, WebP, PDF.\n\n" +
+        "Mint a short-lived (30 min) presigned PUT URL for ONE attachment, then PUT the file bytes directly to enwise file storage. Use this for every receipt, invoice scan, and screenshot you attach to a line item. Files up to 10 MB. Allowed types: PNG, JPEG, WebP, PDF.\n\n" +
         "## Flow (always exactly two steps)\n\n" +
-        "1. Call `request_attachment_upload({filename, mime_type})`. You get back `{method:'PUT', url, headers, ...}`.\n" +
+        "1. Call `request_attachment_upload({filename, mime_type})`. You get back `{upload: {method:'PUT', url, headers}, attachment_url, ...}`.\n" +
         "2. Run ONE shell command to PUT the bytes:\n" +
         "   ```\n" +
-        '   curl -sS -X PUT "<url>" \\\n' +
-        '     -H "authorization: <headers.authorization>" \\\n' +
-        '     -H "x-api-version: 12" \\\n' +
-        '     -H "x-content-type: <headers.x-content-type>" \\\n' +
-        '     -H "x-vercel-blob-access: public" \\\n' +
+        '   curl -sS -f -X PUT "<upload.url>" \\\n' +
+        '     -H "content-type: <upload.headers.content-type>" \\\n' +
         "     --data-binary @/absolute/path/to/file.pdf\n" +
         "   ```\n" +
-        "   The PUT response body is JSON with a `url` field. That public `url` is what you pass as `attachment_url` when creating or updating an invoice line item.\n\n" +
+        "   When the PUT succeeds (HTTP 200, empty body), pass the returned `attachment_url` as `attachment_url` when creating or updating an invoice line item.\n\n" +
         "## Rules\n\n" +
         "- ONE file per tool call. Don't try to batch.\n" +
         "- NEVER base64-encode the file and inline it as a tool argument. Bytes go through curl, not through MCP.\n" +
@@ -88,7 +85,7 @@ export function registerUploadTools(server: McpServer) {
         return toolError(code, result.error.message, {
           hint:
             code === "attachment_storage_unavailable"
-              ? "Server is misconfigured (BLOB_READ_WRITE_TOKEN missing). Tell the user to set it; you can't recover from this."
+              ? "Server is misconfigured (file storage S3_* settings missing). Tell the user to set it; you can't recover from this."
               : code === "attachment_invalid_mime"
                 ? "Convert the file to PDF / PNG / JPEG / WebP and retry."
                 : "Retry once; if it fails again, surface the message verbatim to the user.",
@@ -102,6 +99,7 @@ export function registerUploadTools(server: McpServer) {
           url: p.url,
           headers: p.headers,
         },
+        attachment_url: p.public_url,
         pathname: p.pathname,
         mime_type: p.mime_type,
         filename: p.filename,
@@ -109,12 +107,12 @@ export function registerUploadTools(server: McpServer) {
         max_size_mb: Math.round(ATTACHMENT_MAX_BYTES / (1024 * 1024)),
         expires_at: p.expires_at,
         next_steps: [
-          "PUT the file bytes to `upload.url` with the headers in `upload.headers`.",
-          "Read the PUT response body — it is JSON with a `url` field.",
-          "Pass that `url` as `attachment_url` when calling create_invoice / add_line_item / update_line_item.",
+          "PUT the file bytes to `upload.url` with exactly the headers in `upload.headers` (Content-Type is part of the signature).",
+          "Check the PUT returned HTTP 200.",
+          "Pass `attachment_url` (from this response) as `attachment_url` when calling create_invoice / add_line_item / update_line_item.",
         ],
         curl_template:
-          'curl -sS -X PUT "<upload.url>" -H "authorization: <upload.headers.authorization>" -H "x-api-version: 12" -H "x-content-type: <upload.headers.x-content-type>" -H "x-vercel-blob-access: public" --data-binary @/absolute/path/to/file',
+          'curl -sS -f -X PUT "<upload.url>" -H "content-type: <upload.headers.content-type>" --data-binary @/absolute/path/to/file',
       });
     },
   );

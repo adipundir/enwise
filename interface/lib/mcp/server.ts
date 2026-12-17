@@ -83,32 +83,26 @@ Use the \`request_attachment_upload\` tool. Always two steps, never more, never 
 {
   "upload": {
     "method": "PUT",
-    "url": "https://vercel.com/api/blob/?pathname=…",
+    "url": "https://files.enwise.app/enwise-files/attachments/…?X-Amz-Signature=…",
     "headers": {
-      "authorization": "Bearer vercel_blob_client_…",
-      "x-api-version": "12",
-      "x-content-type": "application/pdf",
-      "x-vercel-blob-access": "public"
+      "content-type": "application/pdf"
     }
   },
+  "attachment_url": "https://files.enwise.app/enwise-files/attachments/….pdf",
   "expires_at": "…",
   ...
 }
 \`\`\`
 
-**Step 2.** PUT the bytes with one curl:
+**Step 2.** PUT the bytes with one curl (Content-Type must match exactly; it is part of the signature):
 
 \`\`\`
-PUT_RESP=$(curl -sS -X PUT "<upload.url>" \\
-  -H "authorization: <upload.headers.authorization>" \\
-  -H "x-api-version: 12" \\
-  -H "x-content-type: <upload.headers.x-content-type>" \\
-  -H "x-vercel-blob-access: public" \\
-  --data-binary @/absolute/path/to/file.pdf)
-PUBLIC_URL=$(echo "$PUT_RESP" | jq -r .url)
+curl -sS -f -X PUT "<upload.url>" \\
+  -H "content-type: <upload.headers.content-type>" \\
+  --data-binary @/absolute/path/to/file.pdf
 \`\`\`
 
-Then pass \`PUBLIC_URL\` as \`attachment_url\` to \`create_invoice\` / \`add_line_item\` / \`update_line_item\`, with a natural human label ("Apple receipt", "Hotel folio").
+When the PUT returns HTTP 200, pass \`attachment_url\` from step 1 as \`attachment_url\` to \`create_invoice\` / \`add_line_item\` / \`update_line_item\`, with a natural human label ("Apple receipt", "Hotel folio").
 
 Why this shape: the presigned PUT URL carries its own scoped, 30-min credential — you don't need the user's API token, and you should not try to obtain it. The HTTP endpoint at \`/api/upload\` is for the web app's drag-drop only; do NOT curl it from MCP.
 

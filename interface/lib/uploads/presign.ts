@@ -1,5 +1,5 @@
 import "server-only";
-import { generateClientTokenFromReadWriteToken } from "@vercel/blob/client";
+import { presignPut, publicUrl, storageConfigured } from "@/lib/storage/s3";
 import { nanoid } from "nanoid";
 
 /**
@@ -11,10 +11,11 @@ import { nanoid } from "nanoid";
  *   - lib/mcp/tools/uploads.ts (MCP tool `request_attachment_upload`) — the
  *     canonical path for Claude / agents.
  *
- * The minted client token is short-lived and scoped to one pathname / mime /
- * max size, signed by the server's BLOB_READ_WRITE_TOKEN. The caller (browser
- * or model) PUTs bytes directly to vercel.com/api/blob — bytes never traverse
- * our function, and the long-lived blob token never leaves the server.
+ * The presigned URL is short-lived and scoped to one object key and one
+ * Content-Type (both are part of the signature). The caller (browser or model)
+ * PUTs bytes directly to the file store (files.enwise.app) — bytes never
+ * traverse our server, and the storage credentials never leave it. After the
+ * PUT succeeds the file is readable at `public_url`.
  */
 
 export const ALLOWED_ATTACHMENT_MIME = new Set([
@@ -31,9 +32,8 @@ export const ATTACHMENT_MIME_EXT: Record<string, string> = {
   "application/pdf": "pdf",
 };
 
-// Hard cap. Vercel's function body limit is 4.5 MB, but presigned PUTs go
-// directly to blob storage and bypass that — so 10 MB here is a product
-// choice (keeps invoice attachments reasonable), not a platform constraint.
+// Product cap for invoice attachments (enforced on the multipart path; the
+// presigned PUT goes straight to the file store).
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 
 // 30 minutes. Long enough for a slow upload over a flaky connection, short
@@ -44,11 +44,10 @@ export type PresignedUpload = {
   method: "PUT";
   url: string;
   headers: {
-    authorization: string;
-    "x-api-version": string;
-    "x-content-type": string;
-    "x-vercel-blob-access": string;
+    "content-type": string;
   };
+  /** Where the file is readable once the PUT has succeeded. */
+  public_url: string;
   pathname: string;
   mime_type: string;
   filename: string;
@@ -70,7 +69,7 @@ export async function presignAttachmentUpload(input: {
   filename: string;
   mimeType: string;
 }): Promise<PresignResult> {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+  if (!storageConfigured()) {
     return {
       ok: false,
       error: {
@@ -95,30 +94,18 @@ export async function presignAttachmentUpload(input: {
   const pathname = `attachments/${input.userId}/${nanoid(16)}.${ext}`;
   const validUntil = Date.now() + PRESIGN_TTL_MS;
 
-  let clientToken: string;
+  let putUrl: string;
   try {
-    clientToken = await generateClientTokenFromReadWriteToken({
-      token: process.env.BLOB_READ_WRITE_TOKEN,
-      pathname,
-      validUntil,
-      addRandomSuffix: false,
-      allowOverwrite: false,
-      maximumSizeInBytes: ATTACHMENT_MAX_BYTES,
-      allowedContentTypes: [mimeType],
-    });
+    putUrl = await presignPut(pathname, mimeType, Math.floor(PRESIGN_TTL_MS / 1000));
   } catch (err) {
     return {
       ok: false,
       error: {
         code: "mint_failed",
-        message: `Failed to mint upload token: ${(err as Error).message}`,
+        message: `Failed to mint upload URL: ${(err as Error).message}`,
       },
     };
   }
-
-  // Vercel Blob's API expects pathname as a `?pathname=` query param, not a
-  // path segment. Discovered by reading @vercel/blob/dist client.put.
-  const putUrl = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(pathname)}`;
 
   return {
     ok: true,
@@ -126,11 +113,9 @@ export async function presignAttachmentUpload(input: {
       method: "PUT",
       url: putUrl,
       headers: {
-        authorization: `Bearer ${clientToken}`,
-        "x-api-version": "12",
-        "x-content-type": mimeType,
-        "x-vercel-blob-access": "public",
+        "content-type": mimeType,
       },
+      public_url: publicUrl(pathname),
       pathname,
       mime_type: mimeType,
       filename: input.filename,

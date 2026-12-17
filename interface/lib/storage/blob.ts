@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import net from "node:net";
-import { put } from "@vercel/blob";
+import { isOwnFileUrl, putObject, storageConfigured } from "@/lib/storage/s3";
 import { fileTypeFromBuffer } from "file-type";
 import { nanoid } from "nanoid";
 
@@ -35,7 +35,7 @@ export async function uploadLogo(params: {
   input: LogoInput;
 }): Promise<LogoResult> {
   const { input, businessId } = params;
-  const hasBlob = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+  const hasBlob = storageConfigured();
 
   if ("image_url" in input) {
     return handleUrl(businessId, input.image_url, hasBlob);
@@ -45,7 +45,7 @@ export async function uploadLogo(params: {
       ok: false,
       code: "logo_storage_unavailable",
       message:
-        "Logo upload via base64 requires Vercel Blob storage, which isn't configured on this server yet.",
+        "Logo upload via base64 requires file storage, which isn't configured on this server yet.",
       hint: "Use `logo: { image_url: 'https://…' }` instead. pass a public URL and it will be stored verbatim.",
     };
   }
@@ -75,7 +75,7 @@ async function handleUrl(
     };
   }
 
-  // Fast-path: image already lives on our Vercel Blob storage.
+  // Fast-path: image already lives in our own file storage.
   // Skip the download + re-upload entirely; just verify it's an image via HEAD.
   if (isTrustedBlobUrl(url)) {
     try {
@@ -268,18 +268,13 @@ async function uploadToBlob(
   const ext = MIME_EXT[mime] ?? "bin";
   const pathname = `logos/${businessId}/${nanoid(16)}.${ext}`;
   try {
-    const result = await put(pathname, buffer, {
-      access: "public",
-      contentType: mime,
-      addRandomSuffix: false,
-      allowOverwrite: false,
-    });
-    return { ok: true, url: result.url };
+    const url = await putObject(pathname, buffer, mime);
+    return { ok: true, url };
   } catch (err) {
     return {
       ok: false,
       code: "logo_storage_unavailable",
-      message: `Upload to blob storage failed: ${(err as Error).message}`,
+      message: `Upload to file storage failed: ${(err as Error).message}`,
     };
   }
 }
@@ -315,27 +310,16 @@ export type AttachmentResult =
       hint?: string;
     };
 
-/** Hosts we mint our own URLs on (Vercel Blob serves under these domains). */
-const TRUSTED_BLOB_HOSTS = [
-  ".public.blob.vercel-storage.com",
-  ".blob.vercel-storage.com",
-];
-
+/** True for URLs we minted ourselves (our own file bucket). */
 function isTrustedBlobUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    if (u.protocol !== "https:") return false;
-    return TRUSTED_BLOB_HOSTS.some((h) => u.hostname.endsWith(h));
-  } catch {
-    return false;
-  }
+  return isOwnFileUrl(url);
 }
 
 /**
  * Validates a pre-uploaded blob URL and packages it as a `LineItemAttachment`.
  * Bytes never enter the model's context — Claude (or any MCP client) curls
  * the file to POST /api/upload, gets back a URL, then passes that URL here.
- * Only enwise's own Vercel Blob hosts are accepted (defends against the
+ * Only enwise's own file storage URLs are accepted (defends against the
  * old URL-passthrough surface where attackers could inject phishing links).
  */
 export async function resolveAttachment(params: {

@@ -52,7 +52,7 @@ export type LineItemInput = {
   /**
    * Optional supporting docs. External callers (the MCP layer) pass
    * `{attachment_url}` entries pointing at files already uploaded to our
-   * Blob via POST /api/upload. Internal callers (duplicate_invoice) can
+   * file storage via POST /api/upload. Internal callers (duplicate_invoice) can
    * pass already-resolved `{label, url}` entries — we re-use them as-is.
    */
   attachments?: (AttachmentInput | LineItemAttachment)[];
