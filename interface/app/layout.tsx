@@ -8,6 +8,7 @@ import {
   UMAMI_SRC,
   UMAMI_WEBSITE_ID,
 } from "@/lib/umami";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE, SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 const inter = Inter({
@@ -21,25 +22,24 @@ const jetbrainsMono = JetBrains_Mono({
   subsets: ["latin"],
 });
 
-const title = "enwise | invoicing from inside Claude";
-const description =
-  "An MCP server that runs your entire invoicing business through natural language in Claude. Clients, invoices, emails, PDFs, all by conversation.";
-
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.PUBLIC_BASE_URL || "https://enwise.app"),
-  title,
-  description,
+  metadataBase: new URL(SITE_URL),
+  title: { default: SITE_TITLE, template: `%s | ${SITE_NAME}` },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  // Pages set their own canonical; none is inherited from here so private
+  // pages don't claim to be the home page.
   openGraph: {
-    title,
-    description,
-    url: "/",
-    siteName: "enwise",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    siteName: SITE_NAME,
     type: "website",
+    locale: "en_US",
   },
   twitter: {
     card: "summary_large_image",
-    title,
-    description,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
   },
 };
 

@@ -17,6 +17,16 @@ const nextConfig: NextConfig = {
     "/api/cron/recurring": PDF_FONT_INCLUDES,
     "/api/invoices/*/confirm-payment": PDF_FONT_INCLUDES,
   },
+  // Belt and braces next to the page metadata: also covers the invoice PDFs,
+  // which have no <head>.
+  async headers() {
+    const noindex = [{ key: "X-Robots-Tag", value: "noindex, nofollow" }];
+    return [
+      { source: "/i/:path*", headers: noindex },
+      { source: "/dashboard/:path*", headers: noindex },
+      { source: "/dashboard", headers: noindex },
+    ];
+  },
 };
 
 export default nextConfig;

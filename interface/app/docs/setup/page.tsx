@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
@@ -5,6 +6,17 @@ import { SiteHeader } from "@/components/site-header";
 // Prerendered. The base URL is read at build time (and on revalidate), so the
 // fallback is production rather than localhost: the Docker build has no env.
 export const revalidate = 86400;
+
+const description =
+  "Set up enwise in five minutes: sign in, copy your API key, and connect Claude Code, Claude.ai, Cursor, Windsurf or any MCP client.";
+
+export const metadata: Metadata = {
+  title: "Setup guide",
+  description,
+  alternates: { canonical: "/docs/setup" },
+  openGraph: { title: "Setup guide | enwise", description, url: "/docs/setup" },
+  twitter: { title: "Setup guide | enwise", description },
+};
 
 export default function SetupDocsPage() {
   const baseUrl = process.env.PUBLIC_BASE_URL || "https://enwise.app";

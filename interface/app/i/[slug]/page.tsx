@@ -27,6 +27,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
+  // Generic on purpose: the tab title is also what analytics would see.
+  title: "Invoice",
   robots: { index: false, follow: false },
 };
 

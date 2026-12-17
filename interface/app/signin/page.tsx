@@ -1,7 +1,15 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { auth, signIn } from "@/auth";
 import { Landing } from "@/components/landing";
 import { SignInModalShell } from "./SignInModalShell";
+
+// The sign-in modal sits over a copy of the landing page; keep it out of the
+// index so it doesn't compete with /.
+export const metadata: Metadata = {
+  title: "Sign in",
+  robots: { index: false, follow: true },
+};
 
 export default async function SignInPage({
   searchParams,
