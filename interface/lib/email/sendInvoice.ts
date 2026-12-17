@@ -175,8 +175,7 @@ export async function sendInvoiceByEmail(
   // Look up the business's configured reply-to (where the recipient's
   // replies should land) for this specific invoice's rendering business.
   const replyToAddress = await getBusinessReplyTo(sent.businessId);
-  const unsubscribeAddress =
-    replyToAddress || process.env.RESEND_REPLY_TO || fromAddress;
+  const unsubscribeAddress = replyToAddress || fromAddress;
 
   try {
     const result = await resend.emails.send({
@@ -192,7 +191,7 @@ export async function sendInvoiceByEmail(
       headers: {
         // Gmail/Outlook expect a mailto or https unsubscribe target. The
         // invoice share URL is a poor target; use the business reply-to
-        // (or the configured server-wide one) so replying is the canonical
+        // (falling back to the From address) so replying is the canonical
         // "please stop sending" action.
         "List-Unsubscribe": `<mailto:${unsubscribeAddress}?subject=Unsubscribe ${sent.invoiceNumber}>`,
       },
