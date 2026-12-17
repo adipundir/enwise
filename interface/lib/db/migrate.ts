@@ -1,14 +1,16 @@
 import "dotenv/config";
-import { neon } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
-import { migrate } from "drizzle-orm/neon-http/migrator";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
 
 async function main() {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is not set");
   }
 
-  const sql = neon(process.env.DATABASE_URL);
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+  // The statements below are fixed SQL with no interpolated values.
+  const sql = (strings: TemplateStringsArray) => pool.query(strings.join(""));
 
   // Required for generated `name_normalized` columns and pg_trgm GIN indexes.
   // Idempotent; safe to run on every migrate.
@@ -24,7 +26,7 @@ async function main() {
     AS $$ SELECT unaccent('unaccent', $1) $$
   `;
 
-  const db = drizzle(sql);
+  const db = drizzle({ client: pool });
 
   console.log("running migrations...");
   await migrate(db, { migrationsFolder: "./lib/db/migrations" });
@@ -41,6 +43,7 @@ async function main() {
     ON products USING gin (name_normalized gin_trgm_ops)
   `;
   console.log("trigram indexes ensured");
+  await pool.end();
 }
 
 main().catch((err) => {

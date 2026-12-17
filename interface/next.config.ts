@@ -8,6 +8,8 @@ import type { NextConfig } from "next";
 const PDF_FONT_INCLUDES = ["./assets/fonts/**"];
 
 const nextConfig: NextConfig = {
+  // Self-hosted: a standalone server bundle for the Docker image (Dockerfile).
+  output: "standalone",
   outputFileTracingIncludes: {
     "/i/*/pdf": PDF_FONT_INCLUDES,
     "/i/*/receipt.pdf": PDF_FONT_INCLUDES,
