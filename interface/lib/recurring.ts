@@ -5,6 +5,7 @@ import { businesses, clients, recurringInvoiceTemplates, type RecurringInvoiceTe
 import { createInvoice, type LineItemInput } from "@/lib/invoices";
 import type { ScopedCtx } from "@/lib/mcp/context";
 import { sendInvoiceByEmail } from "@/lib/email/sendInvoice";
+import { trackServer } from "@/lib/umami-server";
 
 export type Interval = "weekly" | "biweekly" | "monthly" | "quarterly" | "yearly";
 
@@ -295,12 +296,16 @@ export async function runTemplate(
       error: created.message,
     };
   }
+  trackServer("invoice-created", { source: "recurring" }, "/api/cron/recurring");
 
   let sentOk = false;
   let sendError: string | null = null;
   if (template.autoSend) {
     const sendResult = await sendInvoiceByEmail(ctx, { invoiceId: created.invoice.id });
     sentOk = sendResult.ok;
+    if (sendResult.ok) {
+      trackServer("invoice-sent", { source: "recurring" }, "/api/cron/recurring");
+    }
     if (!sendResult.ok) sendError = `${sendResult.code}: ${sendResult.message}`;
   }
 

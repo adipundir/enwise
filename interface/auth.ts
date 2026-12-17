@@ -10,6 +10,7 @@ import {
   verificationTokens,
 } from "@/lib/db/schema";
 import { createToken } from "@/lib/tokens";
+import { trackServer } from "@/lib/umami-server";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   adapter: DrizzleAdapter(db, {
@@ -31,6 +32,14 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
   },
   events: {
+    signIn({ account, isNewUser }) {
+      // Provider name only; never the user's email or id.
+      trackServer(
+        isNewUser ? "signup" : "signin-complete",
+        { provider: account?.provider ?? "unknown" },
+        "/api/auth/callback",
+      );
+    },
     async createUser({ user }) {
       if (!user.id) return;
       // Mint the user's API token at signup time so it's encrypted from

@@ -24,6 +24,7 @@ import {
   voidInvoice,
 } from "@/lib/invoices";
 import { sendInvoiceByEmail, type SendInvoiceOutcome } from "@/lib/email/sendInvoice";
+import { trackServer } from "@/lib/umami-server";
 import { withIdempotency } from "@/lib/idempotency";
 import { SUPPORTED_CHAIN_IDS } from "@/lib/web3/chain";
 import { ctxFromAuthInfo, scopeFromCtx } from "@/lib/mcp/context";
@@ -240,6 +241,7 @@ export function registerInvoiceTools(server: McpServer) {
             : {}),
         });
       }
+      trackServer("invoice-created", { source: "mcp" });
       return toolOk({
         ...formatInvoiceForMcp(result.invoice),
         share_url: invoiceShareUrl(result.invoice.shareSlug),
@@ -902,6 +904,7 @@ export function registerInvoiceTools(server: McpServer) {
           : mapMutateError(result.code);
         return toolError(code, result.message, { hint: result.hint });
       }
+      trackServer("invoice-sent", { source: "mcp" });
       return toolOk({
         ...formatInvoiceForMcp(result.invoice),
         share_url: invoiceShareUrl(result.invoice.shareSlug),
