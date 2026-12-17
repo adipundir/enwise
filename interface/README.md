@@ -1,13 +1,13 @@
 # enwise
 
-An MCP server for running an invoicing business entirely through natural language in Claude. Recipients pay hosted invoices in USDC from their own wallet. Built on Next.js + Neon Postgres + Vercel.
+An MCP server for running an invoicing business entirely through natural language in Claude. Recipients pay hosted invoices in USDC from their own wallet. Built on Next.js + Postgres, self-hosted (Docker on a home server behind a Cloudflare Tunnel).
 
 ## What it does
 
 - **MCP server** at `/api/mcp`. Claude calls tools to create invoices, manage clients, send emails, and more.
 - **Public invoice page** at `/i/[slug]`. shareable link for recipients with a downloadable PDF.
 - **Web dashboard** at `/dashboard`. exists for sign-in, API token generation, and a quick overview of what Claude has done. Everything else happens in Claude.
-- **Attachment uploads** via presigned PUT. Claude calls `request_attachment_upload`, gets a 30-min scoped URL, PUTs bytes directly to Vercel Blob. The user's API token never leaves the MCP server, bytes never traverse our function.
+- **Attachment uploads** via presigned PUT. Claude calls `request_attachment_upload`, gets a 30-min scoped URL, PUTs bytes directly to the S3-compatible file store (files.enwise.app). The user's API token never leaves the MCP server, bytes never traverse our function.
 - **Wallet payments.** The hosted invoice page renders a Pay-with-USDC button (`PayWithWalletButton`) that connects a wallet via WalletConnect / Reown and sends USDC on Base (mainnet `8453`, testnet Base Sepolia `84532`). Payment is confirmed server-side at `/api/invoices/[slug]/confirm-payment`. Merchants set their receiving wallet per business (`evm_wallet_address`).
 
 48 MCP tools shipped: `whoami`, business profile (3), clients (6), products (6), invoices (16), bank accounts (5), analytics (3), recurring (7), uploads (1). Share links, PDFs, and emails are automatic.
@@ -17,7 +17,7 @@ An MCP server for running an invoicing business entirely through natural languag
 ### 1. Prerequisites
 
 - **Node.js**. `~/.local/share/node` (v24.15.0 LTS) with `node`/`npm`/`npx` symlinked into `~/.local/bin`.
-- **Neon Postgres**. free tier. [console.neon.tech](https://console.neon.tech). Use the pooled connection string.
+- **Postgres** 15+ with the `unaccent` and `pg_trgm` extensions (any host; production runs Postgres 17 in Docker).
 - **At least one OAuth provider**:
   - **GitHub**. [Developer Settings → OAuth Apps](https://github.com/settings/developers). Callback: `http://localhost:3000/api/auth/callback/github`.
   - **Google**. [Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials). Redirect: `http://localhost:3000/api/auth/callback/google`. Authorized origin: `http://localhost:3000`.
@@ -27,7 +27,7 @@ An MCP server for running an invoicing business entirely through natural languag
 Required in `.env`:
 
 ```
-DATABASE_URL=postgres://...         # Neon pooled
+DATABASE_URL=postgres://...         # Postgres
 AUTH_SECRET=...                     # openssl rand -base64 32
 AUTH_URL=http://localhost:3000
 TOKEN_ENC_KEY=...                   # AES-256-GCM key for api_tokens at rest: openssl rand -base64 32
@@ -42,7 +42,7 @@ AUTH_GOOGLE_SECRET=...
 # Optional. features degrade gracefully if absent:
 RESEND_API_KEY=...                  # email sending
 RESEND_FROM_ADDRESS=...             # sending address (falls back to Resend sandbox)
-BLOB_READ_WRITE_TOKEN=...           # logo + attachment uploads (else logo URLs stored verbatim, attachments disabled)
+S3_BUCKET=... S3_PUBLIC_ENDPOINT=... S3_ACCESS_KEY_ID=... S3_SECRET_ACCESS_KEY=...  # uploads (else logo URLs stored verbatim, attachments disabled)
 PUBLIC_BASE_URL=http://localhost:3000
 
 # Wallet payments (USDC on Base). Pay button is hidden if unset:
@@ -78,61 +78,61 @@ npm run smoke:mcp
 
 Spins up a throwaway user/business/token, hits every tool through `/api/mcp`, verifies PDF generation, then cleans up.
 
-## Deploying to Vercel
+## Production (home server)
 
-### 1. Push to GitHub
+enwise.app runs on the home server (`homeserver`, Ubuntu, SSH over Tailscale) as a Docker Compose
+stack in `/opt/enwise`, behind a Cloudflare Tunnel (no open ports; Cloudflare terminates TLS):
 
-Already done (`origin/main`).
+| Service | What |
+|---|---|
+| `web` | this repo's `Dockerfile` (`runner` target), standalone Next.js on :3000 |
+| `db` | Postgres 17, data in `/srv/enwise/pg` |
+| `minio` | S3-compatible file store for uploads, public at `files.enwise.app` |
+| `cron` | calls `/api/cron/recurring` daily at 09:00 UTC with `CRON_SECRET` |
+| `backup` | nightly `pg_dump`, 14 kept in `/srv/enwise/backups` |
+| `cloudflared` | tunnel: `enwise.app`, `www` -> web, `files.enwise.app` -> minio |
+| `tools` | one-off `npm run db:migrate` (`tools` target) |
 
-### 2. Import into Vercel
+### Deploy
 
-[Vercel → New Project → import from Git](https://vercel.com/new). Framework auto-detected as Next.js.
+The server does not build. Build on the Mac for `linux/amd64` and load the images over SSH:
 
-### 3. Attach storage
+```bash
+docker buildx build --platform linux/amd64 --target runner \
+  --build-arg NEXT_PUBLIC_DEFAULT_CHAIN_ID --build-arg NEXT_PUBLIC_REOWN_PROJECT_ID \
+  -t enwise-web:current --load .
+docker buildx build --platform linux/amd64 --target tools -t enwise-tools:current --load .
+docker save enwise-web:current enwise-tools:current | gzip -1 | ssh homeserver "gunzip | sudo docker load -q"
+ssh homeserver "sudo docker compose -f /opt/enwise/compose.yaml run --rm tools && \
+  sudo docker compose -f /opt/enwise/compose.yaml up -d --wait web"
+```
 
-In the project dashboard → Storage:
-- **Neon**. connect your existing Neon project. `DATABASE_URL` lands in env vars automatically.
-- **Blob**. create a store. `BLOB_READ_WRITE_TOKEN` lands in env vars automatically.
+`NEXT_PUBLIC_*` values are inlined at build time, so export them before building.
 
-### 4. Add env vars
+### Environment
 
-Project → Settings → Environment Variables (Production + Preview + Development):
+Runtime variables live in `/opt/enwise/.env` on the server (root, mode 600), plus
+`POSTGRES_PASSWORD`, `AUTH_TRUST_HOST=true` and the `S3_*` storage settings (see `.env.example`):
 
 | Variable | Where from |
 |---|---|
 | `AUTH_SECRET` | `openssl rand -base64 32` |
 | `TOKEN_ENC_KEY` | `openssl rand -base64 32`. Encrypts API tokens at rest. Set once and never rotate without re-issuing tokens. |
-| `AUTH_URL` | `https://<your-vercel-domain>` (e.g. `enwise.vercel.app`) |
+| `AUTH_URL` | `https://enwise.app` |
 | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | GitHub OAuth app (create a separate app or add the prod callback to the existing one) |
 | `AUTH_GOOGLE_ID` / `AUTH_GOOGLE_SECRET` | Google OAuth client (add prod callback + origin) |
 | `CRON_SECRET` | `openssl rand -hex 32` |
-| `PUBLIC_BASE_URL` | `https://<your-vercel-domain>` |
+| `PUBLIC_BASE_URL` | `https://enwise.app` |
 | `RESEND_API_KEY` | [resend.com/api-keys](https://resend.com/api-keys). Verify a domain first or Resend will reject sends. |
 | `RESEND_FROM_ADDRESS` | Sending address. For testing leave unset. we fall back to Resend's sandbox (`onboarding@resend.dev`), which only delivers to the Resend account owner's address. For production, verify a domain in Resend and set this to e.g. `invoices@yourdomain.com`. |
-| `RESEND_REPLY_TO` | Optional. Server-wide fallback for the `List-Unsubscribe` mailto target when a business hasn't configured its own `email_reply_to`. Defaults to `RESEND_FROM_ADDRESS`. |
 | `NEXT_PUBLIC_REOWN_PROJECT_ID` | WalletConnect / Reown projectId from [cloud.reown.com](https://cloud.reown.com). Required for the Pay-with-USDC button. |
 | `NEXT_PUBLIC_DEFAULT_CHAIN_ID` | `8453` (Base mainnet) for prod, `84532` (Base Sepolia) for testing. Platform fallback when a business hasn't set its own `payment_chain_id`. |
 | `NEXT_PUBLIC_RPC_URL` | Optional RPC override (Alchemy / Infura / QuickNode). Falls back to viem's chain default. |
 | `NEXT_PUBLIC_USDC_ADDRESS` | Optional. Defaults to Circle's verified USDC address for the selected chain. |
 
-### 5. Update OAuth callback URLs
+OAuth callbacks: `https://enwise.app/api/auth/callback/github` and `.../google`.
 
-- **GitHub**: add `https://<your-vercel-domain>/api/auth/callback/github` as Authorization callback URL. (GitHub allows only one per app. create a second OAuth app for prod or edit on deploy.)
-- **Google**: add `https://<your-vercel-domain>/api/auth/callback/google` as an Authorized redirect URI. Also add `https://<your-vercel-domain>` as an Authorized JavaScript origin.
-
-### 6. Run migrations against prod
-
-Locally, with `DATABASE_URL` pointed at the prod branch (or via Neon CLI/UI):
-
-```bash
-DATABASE_URL="postgres://…prod…" npm run db:migrate
-```
-
-### 7. Cron
-
-`vercel.json` schedules `/api/cron/recurring` daily at 09:00 UTC. Vercel Cron is enabled automatically for Pro plans and above on deploy.
-
-### 8. Health check
+### Health check
 
 `GET /api/health` returns `{ ok, db_ok, latency_ms, version, timestamp }`. Use it for uptime monitors.
 
@@ -156,7 +156,7 @@ lib/
 ├─ web3/              # chain config + wagmi/WalletConnect providers
 ├─ pdf/               # React-PDF rendering
 ├─ email/             # Resend wrappers
-├─ storage/           # Vercel Blob helpers + SSRF guard
+├─ storage/           # S3 file storage + SSRF guard
 ├─ uploads/           # presigned PUT mint for attachment uploads
 ├─ analytics.ts       # client/revenue/outstanding aggregates
 ├─ recurring.ts       # recurring-invoice service + runner
