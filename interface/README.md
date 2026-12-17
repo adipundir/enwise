@@ -107,6 +107,9 @@ ssh spinalcore "sudo docker compose -f /opt/enwise/compose.yaml run --rm tools &
   sudo docker compose -f /opt/enwise/compose.yaml up -d --wait web"
 ```
 
+Then purge Cloudflare, which caches the landing page and docs at the edge:
+`~/Documents/Projects/spinalcore/cf-purge.sh enwise.app`.
+
 `NEXT_PUBLIC_*` values are inlined at build time, so export them before building.
 
 ### Environment
