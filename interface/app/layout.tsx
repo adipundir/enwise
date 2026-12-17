@@ -1,6 +1,13 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
-import { Analytics } from "@vercel/analytics/next";
+import Script from "next/script";
+import {
+  UMAMI_BEFORE_SEND,
+  UMAMI_BEFORE_SEND_SCRIPT,
+  UMAMI_DOMAINS,
+  UMAMI_SRC,
+  UMAMI_WEBSITE_ID,
+} from "@/lib/umami";
 import "./globals.css";
 
 const inter = Inter({
@@ -46,9 +53,26 @@ export default function RootLayout({
       lang="en"
       className={`${inter.variable} ${jetbrainsMono.variable} h-full antialiased dark`}
     >
+      <head>
+        {/* Umami's data-before-send hook. Must exist before the tracker runs:
+            it strips query strings and replaces invoice slugs / ids in every
+            URL (see lib/umami.ts). */}
+        <script
+          id="umami-before-send"
+          dangerouslySetInnerHTML={{ __html: UMAMI_BEFORE_SEND_SCRIPT }}
+        />
+      </head>
       <body className="min-h-full flex flex-col bg-[#0a0a0a] text-zinc-100 font-sans">
         {children}
-        <Analytics />
+        <Script
+          src={UMAMI_SRC}
+          data-website-id={UMAMI_WEBSITE_ID}
+          data-domains={UMAMI_DOMAINS}
+          data-before-send={UMAMI_BEFORE_SEND}
+          data-exclude-search="true"
+          data-exclude-hash="true"
+          strategy="afterInteractive"
+        />
       </body>
     </html>
   );

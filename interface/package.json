@@ -23,7 +23,6 @@
     "@react-email/components": "^1.0.12",
     "@react-pdf/renderer": "^4.5.1",
     "@tanstack/react-query": "^5.100.10",
-    "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.3.3",
     "@walletconnect/ethereum-provider": "^2.23.9",
     "@walletconnect/modal": "^2.7.0",
