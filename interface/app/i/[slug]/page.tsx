@@ -10,7 +10,7 @@ import { addAmounts, formatMoney } from "@/lib/money";
 import { CopyableField } from "./CopyableField";
 import { PaidBadge } from "./PaidBadge";
 import { TrackView } from "./TrackView";
-import { PayWithWalletButton } from "./PayWithWalletButton";
+import { PayWithWalletButtonLazy } from "./PayWithWalletButtonLazy";
 import {
   paymentMethodEnabled,
   type DisplayOverrides,
@@ -160,7 +160,7 @@ export default async function PublicInvoicePage({ params }: { params: Params }) 
             ) : (
               <>
                 {canPayWithWallet && isEvmAddress(businessEvmWallet) ? (
-                  <PayWithWalletButton
+                  <PayWithWalletButtonLazy
                     slug={slug}
                     merchantWallet={businessEvmWallet}
                     amountUsdcUnits={outstandingUsdcUnits.toString()}
