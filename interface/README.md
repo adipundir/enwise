@@ -80,7 +80,7 @@ Spins up a throwaway user/business/token, hits every tool through `/api/mcp`, ve
 
 ## Production (home server)
 
-enwise.app runs on the home server (`homeserver`, Ubuntu, SSH over Tailscale) as a Docker Compose
+enwise.app runs on the home server (`spinalcore`, Ubuntu, SSH over Tailscale) as a Docker Compose
 stack in `/opt/enwise`, behind a Cloudflare Tunnel (no open ports; Cloudflare terminates TLS):
 
 | Service | What |
@@ -102,8 +102,8 @@ docker buildx build --platform linux/amd64 --target runner \
   --build-arg NEXT_PUBLIC_DEFAULT_CHAIN_ID --build-arg NEXT_PUBLIC_REOWN_PROJECT_ID \
   -t enwise-web:current --load .
 docker buildx build --platform linux/amd64 --target tools -t enwise-tools:current --load .
-docker save enwise-web:current enwise-tools:current | gzip -1 | ssh homeserver "gunzip | sudo docker load -q"
-ssh homeserver "sudo docker compose -f /opt/enwise/compose.yaml run --rm tools && \
+docker save enwise-web:current enwise-tools:current | gzip -1 | ssh spinalcore "gunzip | sudo docker load -q"
+ssh spinalcore "sudo docker compose -f /opt/enwise/compose.yaml run --rm tools && \
   sudo docker compose -f /opt/enwise/compose.yaml up -d --wait web"
 ```
 
