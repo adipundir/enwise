@@ -54,6 +54,8 @@ export default async function SignInPage({
           <form action={signInWithGitHub}>
             <button
               type="submit"
+              data-umami-event="signin"
+              data-umami-event-provider="github"
               className="group flex w-full items-center gap-3 rounded-md border border-zinc-800 bg-[#0a0a0a] px-4 py-3 text-sm text-zinc-100 transition-colors hover:border-zinc-700 hover:bg-zinc-900 focus:outline-none focus-visible:border-zinc-600 focus-visible:bg-zinc-900"
             >
               <GitHubIcon />
@@ -64,6 +66,8 @@ export default async function SignInPage({
           <form action={signInWithGoogle}>
             <button
               type="submit"
+              data-umami-event="signin"
+              data-umami-event-provider="google"
               className="group flex w-full items-center gap-3 rounded-md border border-zinc-800 bg-[#0a0a0a] px-4 py-3 text-sm text-zinc-100 transition-colors hover:border-zinc-700 hover:bg-zinc-900 focus:outline-none focus-visible:border-zinc-600 focus-visible:bg-zinc-900"
             >
               <GoogleIcon />

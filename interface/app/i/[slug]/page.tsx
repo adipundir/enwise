@@ -9,6 +9,7 @@ import { getInvoiceBySlug, markInvoiceViewed } from "@/lib/invoices";
 import { addAmounts, formatMoney } from "@/lib/money";
 import { CopyableField } from "./CopyableField";
 import { PaidBadge } from "./PaidBadge";
+import { TrackView } from "./TrackView";
 import { PayWithWalletButton } from "./PayWithWalletButton";
 import {
   paymentMethodEnabled,
@@ -142,6 +143,7 @@ export default async function PublicInvoicePage({ params }: { params: Params }) 
 
   return (
     <main className="min-h-screen bg-zinc-100 px-3 py-6 text-zinc-900 sm:px-4 sm:py-10">
+      <TrackView status={invoice.status} payable={canPayWithWallet} />
       <div className="mx-auto max-w-3xl">
         <header className="mb-4 flex flex-col gap-3 text-sm text-zinc-500 sm:mb-6 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -171,6 +173,7 @@ export default async function PublicInvoicePage({ params }: { params: Params }) 
             )}
             <a
               href={`/i/${slug}/pdf`}
+              data-umami-event="invoice-pdf-download"
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 shadow-sm transition-colors hover:bg-zinc-50"
             >
               <svg

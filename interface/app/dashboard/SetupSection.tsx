@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { track } from "@/lib/umami";
 
 type AgentId = "claude-code" | "cursor" | "anti-gravity" | "windsurf" | "claude-ai";
 
@@ -302,6 +303,8 @@ function CopyButton({
     try {
       await navigator.clipboard.writeText(command);
       setCopied(true);
+      // The label only: `command` embeds the user's API key.
+      track("setup-copy", { label });
     } catch {
       // clipboard rejected
     }

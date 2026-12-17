@@ -66,6 +66,7 @@ export function PaidBadge({ slug, txHash, chainId }: Props) {
       <a
         href={`/i/${slug}/receipt.pdf`}
         download
+        data-umami-event="invoice-receipt-download"
         className="group inline-flex items-center gap-1.5 text-zinc-600 hover:text-zinc-900 hover:underline underline-offset-2"
         title="Download payment receipt"
       >

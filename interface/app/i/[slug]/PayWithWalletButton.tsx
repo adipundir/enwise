@@ -13,6 +13,7 @@ import { ArbitrumLogo, BaseLogo, EthereumLogo } from "@/components/chain-logos";
 import { WalletProviders } from "@/lib/web3/providers";
 import { chainLabel, isSupportedChainId, resolveChain, type SupportedChainId } from "@/lib/web3/chain";
 import { PaidBadge } from "./PaidBadge";
+import { track } from "@/lib/umami";
 
 function isUserRejection(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -192,6 +193,7 @@ function PayInner({
     if (!wc) return;
     const chainId = acceptedChainIds[0] ?? defaultChainId;
     setSelectedChainId(chainId);
+    track("invoice-pay-connect", { chain_id: chainId });
     try {
       await connectAsync({
         connector: wc,
@@ -217,6 +219,7 @@ function PayInner({
     if (setupMode === "connect") {
       const wc = connectors.find((c) => c.id === "walletConnect");
       if (!wc) return;
+      track("invoice-pay-connect", { chain_id: selectedChainId });
       try {
         await connectAsync({
           connector: wc,
@@ -260,7 +263,10 @@ function PayInner({
     wc?.getProvider?.().catch(() => {});
   }, [connectors]);
 
+  // Analytics props are the chain id and a failure stage only. Never the
+  // amount, wallet address, tx hash or slug.
   async function onPay() {
+    track("invoice-pay-submit", { chain_id: resolved.chainId });
     setPhase({ kind: "signing" });
     try {
       const txHash = await writeContractAsync({
@@ -280,15 +286,19 @@ function PayInner({
       if (!res.ok) {
         const body = await res.json().catch(() => ({ error: "verification failed" }));
         setPhase({ kind: "error", message: body.error ?? "verification failed" });
+        track("invoice-pay-error", { chain_id: resolved.chainId, stage: "verify" });
         return;
       }
       setPhase({ kind: "paid", txHash });
+      track("invoice-paid", { chain_id: resolved.chainId });
     } catch (e) {
       if (isUserRejection(e)) {
         setPhase({ kind: "idle" });
+        track("invoice-pay-cancel", { chain_id: resolved.chainId });
         return;
       }
       setPhase({ kind: "error", message: friendlyErrorMessage(e) });
+      track("invoice-pay-error", { chain_id: resolved.chainId, stage: "wallet" });
     }
   }
 
