@@ -2,6 +2,7 @@ import { renderToBuffer, renderToStream, type DocumentProps } from "@react-pdf/r
 import { createElement, type ReactElement } from "react";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { resolvePdfLogo } from "@/lib/pdf/logo";
 import {
   businesses,
   clients,
@@ -80,7 +81,11 @@ export async function buildReceiptData(
 
   const businessName = invoice.businessNameSnapshot ?? business?.name ?? "—";
   const businessLegalName = invoice.businessLegalNameSnapshot ?? business?.legalName ?? null;
-  const businessLogoUrl = invoice.businessLogoUrlSnapshot ?? business?.logoUrl ?? null;
+  // Fetched by us through the SSRF guard and passed to react-pdf as a data:
+  // URI, never as a URL react-pdf would fetch itself.
+  const businessLogoUrl = await resolvePdfLogo(
+    invoice.businessLogoUrlSnapshot ?? business?.logoUrl ?? null,
+  );
   const businessTaxId = invoice.businessTaxIdSnapshot ?? business?.taxId ?? null;
   const businessAddressLines = addressLines(
     (invoice.businessAddressSnapshot as AddressSnap | null) ?? null,

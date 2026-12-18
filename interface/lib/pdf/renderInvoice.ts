@@ -7,6 +7,7 @@ import type { InvoiceWithLineItems } from "@/lib/invoices";
 import { resolveInvoiceBankAccounts, toSnapshotShape } from "@/lib/bankAccounts";
 import { InvoiceDocument, type InvoicePdfData } from "@/components/pdf/InvoiceDocument";
 import { registerPdfFonts } from "@/lib/pdf/fonts";
+import { resolvePdfLogo } from "@/lib/pdf/logo";
 import {
   paymentMethodEnabled,
   type DisplayOverrides,
@@ -77,6 +78,15 @@ export async function renderInvoiceBuffer(
 }
 
 export async function buildInvoicePdfData(
+  invoice: InvoiceWithLineItems,
+): Promise<InvoicePdfData> {
+  const resolved = await buildInvoicePdfDataRaw(invoice);
+  // Never hand react-pdf a remote URL: it would fetch it unguarded.
+  resolved.business.logoUrl = await resolvePdfLogo(resolved.business.logoUrl);
+  return resolved;
+}
+
+async function buildInvoicePdfDataRaw(
   invoice: InvoiceWithLineItems,
 ): Promise<InvoicePdfData> {
   let client: Client | null = null;

@@ -290,7 +290,12 @@ export function registerInvoiceTools(server: McpServer) {
           evm_wallet_address: z.string().max(200).nullish(),
           starknet_wallet_address: z.string().max(200).nullish(),
           aptos_wallet_address: z.string().max(200).nullish(),
-          logo_url: z.string().url().nullish(),
+          // https only; the PDF renderer fetches it through the SSRF guard.
+          logo_url: z
+            .string()
+            .url()
+            .refine((u) => u.startsWith("https://"), "logo_url must be an https:// URL")
+            .nullish(),
           address: overrideAddress.optional(),
           bank_details: overrideBank.optional(),
         })

@@ -1,8 +1,7 @@
-import { lookup } from "node:dns/promises";
-import net from "node:net";
 import { isOwnFileUrl, putObject, storageConfigured } from "@/lib/storage/s3";
 import { fileTypeFromBuffer } from "file-type";
 import { nanoid } from "nanoid";
+import { checkUrl, safeFetch } from "@/lib/net/safeFetch";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB (logo)
 const ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -57,116 +56,63 @@ async function handleUrl(
   url: string,
   hasBlob: boolean,
 ): Promise<LogoResult> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return {
-      ok: false,
-      code: "logo_fetch_failed",
-      message: "image_url is not a valid URL.",
-    };
-  }
-  if (!/^https?:$/.test(parsed.protocol)) {
-    return {
-      ok: false,
-      code: "logo_fetch_failed",
-      message: "image_url must be http:// or https://",
-    };
+  // https only, public addresses only (DNS checked and the IP pinned for
+  // the connection), redirects re-checked per hop, size and time capped.
+  const checked = checkUrl(url);
+  if (!checked.ok) {
+    return { ok: false, code: "logo_fetch_failed", message: `image_url refused: ${checked.reason}.` };
   }
 
   // Fast-path: image already lives in our own file storage.
   // Skip the download + re-upload entirely; just verify it's an image via HEAD.
   if (isTrustedBlobUrl(url)) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5_000);
-      let head: Response;
-      try {
-        head = await fetch(url, { method: "HEAD", signal: controller.signal });
-      } finally {
-        clearTimeout(timeout);
-      }
-      if (!head.ok) {
+    const head = await safeFetch(url, {
+      method: "HEAD",
+      maxBytes: MAX_BYTES,
+      timeoutMs: 5_000,
+      maxRedirects: 0,
+    });
+    if (head.ok) {
+      if (head.status !== 200) {
         return { ok: false, code: "logo_fetch_failed", message: `Blob URL returned HTTP ${head.status}.` };
       }
-      const ct = (head.headers.get("content-type") || "").split(";")[0].trim();
-      if (!ALLOWED_MIME.has(ct)) return mimeError();
+      if (!head.contentType || !ALLOWED_MIME.has(head.contentType)) return mimeError();
       return { ok: true, url };
-    } catch {
-      // If the HEAD fails for any reason, fall through to the normal path.
     }
+    // If the HEAD fails for any reason, fall through to the normal path.
   }
 
-  // SSRF guard: resolve hostname and reject private / loopback / link-local / metadata IPs.
-  const ssrfCheck = await verifyHostIsPublic(parsed.hostname);
-  if (!ssrfCheck.ok) {
+  const res = await safeFetch(url, {
+    maxBytes: MAX_BYTES,
+    timeoutMs: 15_000,
+    maxRedirects: 3,
+    accept: "image/png,image/jpeg,image/webp,image/*;q=0.1",
+  });
+  if (!res.ok) {
+    const tooLarge = res.reason.includes("larger than");
     return {
       ok: false,
-      code: "logo_fetch_failed",
-      message: ssrfCheck.reason,
+      code: tooLarge ? "logo_too_large" : "logo_fetch_failed",
+      message: tooLarge ? "Image is larger than 2 MB." : `Couldn't fetch the image: ${res.reason}.`,
     };
   }
-
-  let res: Response;
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
-    try {
-      res = await fetch(parsed, {
-        method: "GET",
-        redirect: "follow",
-        headers: { accept: "image/png,image/jpeg,image/webp,image/*;q=0.1" },
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeout);
-    }
-  } catch (err) {
-    const msg = (err as Error).name === "AbortError"
-      ? "Request timed out after 15 seconds."
-      : `Couldn't fetch the image: ${(err as Error).message}`;
-    return { ok: false, code: "logo_fetch_failed", message: msg };
-  }
-  // Re-check the final URL after redirects to prevent SSRF via open redirectors.
-  if (res.url && res.url !== parsed.href) {
-    let finalUrl: URL;
-    try { finalUrl = new URL(res.url); } catch {
-      return { ok: false, code: "logo_fetch_failed", message: "Redirect led to an invalid URL." };
-    }
-    const recheck = await verifyHostIsPublic(finalUrl.hostname);
-    if (!recheck.ok) {
-      return { ok: false, code: "logo_fetch_failed", message: recheck.reason };
-    }
-  }
-  if (!res.ok) {
+  if (res.status !== 200) {
     return {
       ok: false,
       code: "logo_fetch_failed",
       message: `Fetching the image returned HTTP ${res.status}.`,
     };
   }
-  const declaredLength = Number(res.headers.get("content-length") || "0");
-  if (declaredLength && declaredLength > MAX_BYTES) {
-    return {
-      ok: false,
-      code: "logo_too_large",
-      message: `Image is ${formatBytes(declaredLength)}, max is 2 MB.`,
-    };
-  }
 
-  const buffer = await readBoundedBuffer(res.body, MAX_BYTES);
-  if (!buffer.ok) return buffer.error;
-
-  const mimeCheck = await validateMime(buffer.data);
+  const mimeCheck = await validateMime(res.body);
   if (!mimeCheck.ok) return mimeCheck.error;
 
   if (!hasBlob) {
-    // Local-dev fallback: trust the source URL.
+    // Local-dev fallback: trust the source URL (it passed the same checks).
     return { ok: true, url };
   }
 
-  return uploadToBlob(businessId, buffer.data, mimeCheck.mime);
+  return uploadToBlob(businessId, res.body, mimeCheck.mime);
 }
 
 async function handleBase64(
@@ -206,47 +152,6 @@ async function handleBase64(
     };
   }
   return uploadToBlob(businessId, buffer, mimeCheck.mime);
-}
-
-async function readBoundedBuffer(
-  body: ReadableStream<Uint8Array> | null,
-  limit: number,
-): Promise<
-  | { ok: true; data: Buffer }
-  | { ok: false; error: Extract<LogoResult, { ok: false }> }
-> {
-  if (!body) {
-    return {
-      ok: false,
-      error: {
-        ok: false,
-        code: "logo_fetch_failed",
-        message: "Response body was empty.",
-      },
-    };
-  }
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel().catch(() => {});
-      return {
-        ok: false,
-        error: {
-          ok: false,
-          code: "logo_too_large",
-          message: `Image exceeds ${formatBytes(limit)} while downloading.`,
-        },
-      };
-    }
-    chunks.push(value);
-  }
-  return { ok: true, data: Buffer.concat(chunks) };
 }
 
 async function validateMime(buffer: Uint8Array): Promise<
@@ -349,104 +254,4 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-/**
- * Reject any hostname that resolves to a private, loopback, link-local, or
- * cloud-metadata address. Runs before we fetch so we never hand an
- * attacker-supplied URL to node's http client.
- */
-async function verifyHostIsPublic(
-  hostname: string,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const host = hostname.toLowerCase();
-
-  // Short-circuit obvious hostnames.
-  if (
-    host === "localhost" ||
-    host === "metadata.google.internal" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".internal") ||
-    host.endsWith(".local")
-  ) {
-    return { ok: false, reason: `Host ${hostname} is not a public address.` };
-  }
-
-  // If the hostname is already a literal IP, check it.
-  const ipFamily = net.isIP(host);
-  if (ipFamily !== 0) {
-    return ipBlocked(host)
-      ? { ok: false, reason: `Host ${hostname} resolves to a non-public address.` }
-      : { ok: true };
-  }
-
-  let resolved: { address: string; family: number }[];
-  try {
-    resolved = await lookup(host, { all: true, verbatim: true });
-  } catch {
-    return { ok: false, reason: `Couldn't resolve host ${hostname}.` };
-  }
-  for (const r of resolved) {
-    if (ipBlocked(r.address)) {
-      return {
-        ok: false,
-        reason: `Host ${hostname} resolves to a non-public address.`,
-      };
-    }
-  }
-  return { ok: true };
-}
-
-function ipBlocked(addr: string): boolean {
-  const family = net.isIP(addr);
-  if (family === 4) return ipv4Blocked(addr);
-  if (family === 6) return ipv6Blocked(addr);
-  return true;
-}
-
-function ipv4Blocked(addr: string): boolean {
-  const parts = addr.split(".").map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return true;
-  }
-  const [a, b] = parts as [number, number, number, number];
-  // 0.0.0.0/8. current-network / unspecified
-  if (a === 0) return true;
-  // 10.0.0.0/8. RFC1918 private
-  if (a === 10) return true;
-  // 127.0.0.0/8. loopback
-  if (a === 127) return true;
-  // 169.254.0.0/16. link-local, cloud metadata (AWS/GCP IMDS)
-  if (a === 169 && b === 254) return true;
-  // 172.16.0.0/12. RFC1918 private
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  // 192.168.0.0/16. RFC1918 private
-  if (a === 192 && b === 168) return true;
-  // 100.64.0.0/10. CGNAT
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  // 192.0.0.0/24, 192.0.2.0/24, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24. IANA special
-  if (a === 192 && b === 0) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a === 198 && b === 51) return true;
-  if (a === 203 && b === 0) return true;
-  // 224.0.0.0/4. multicast
-  if (a >= 224 && a <= 239) return true;
-  // 240.0.0.0/4. reserved
-  if (a >= 240) return true;
-  return false;
-}
-
-function ipv6Blocked(addr: string): boolean {
-  const lower = addr.toLowerCase();
-  if (lower === "::" || lower === "::1") return true;
-  // fc00::/7 unique local
-  if (lower.startsWith("fc") || lower.startsWith("fd")) return true;
-  // fe80::/10 link-local
-  if (lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true;
-  // ff00::/8 multicast
-  if (lower.startsWith("ff")) return true;
-  // IPv4-mapped (::ffff:a.b.c.d). fall through to IPv4 rules
-  const v4mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (v4mapped) return ipv4Blocked(v4mapped[1]!);
-  return false;
 }
