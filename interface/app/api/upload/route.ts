@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import type { NextRequest } from "next/server";
 import { authenticateMcpRequest } from "@/lib/mcp/auth";
 import { putObject, storageConfigured } from "@/lib/storage/s3";
+import { RULES, ipSubject, rateLimit, tooManyRequests } from "@/lib/rateLimit";
 import {
   ALLOWED_ATTACHMENT_MIME,
   ATTACHMENT_MAX_BYTES,
@@ -16,6 +17,33 @@ export const dynamic = "force-dynamic";
 // Multipart path: bytes pass through this server. Kept small; larger files
 // use the JSON mode's presigned PUT straight to the file store.
 const MULTIPART_MAX_BYTES = 4 * 1024 * 1024;
+// Whole request body allowance: the file plus multipart framing.
+const MULTIPART_BODY_MAX_BYTES = MULTIPART_MAX_BYTES + 64 * 1024;
+
+/** Read a request body, giving up as soon as it exceeds `cap` bytes. */
+async function readBodyCapped(request: Request, cap: number): Promise<Uint8Array<ArrayBuffer> | "too_large"> {
+  if (!request.body) return new Uint8Array(new ArrayBuffer(0));
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => {});
+      return "too_large";
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
 
 /**
  * Attachment upload HTTP endpoint.
@@ -55,9 +83,16 @@ const MULTIPART_MAX_BYTES = 4 * 1024 * 1024;
  *   - NEVER chunk or split a file.
  */
 export async function POST(request: NextRequest): Promise<Response> {
+  const ip = ipSubject(request.headers);
+  const ipLimit = await rateLimit([{ rule: RULES.uploadIp, subject: ip }]);
+  if (!ipLimit.ok) return tooManyRequests(ipLimit);
+
   const auth = await authenticateMcpRequest(request);
   if (!auth.ok) return auth.response;
   const ctx = auth.ctx;
+
+  const userLimit = await rateLimit([{ rule: RULES.uploadUser, subject: ctx.userId }]);
+  if (!userLimit.ok) return tooManyRequests(userLimit);
 
   if (!storageConfigured()) {
     return json(503, {
@@ -130,9 +165,26 @@ async function handleMultipartUpload(
   request: NextRequest,
   userId: string,
 ): Promise<Response> {
+  // Enforce the size cap BEFORE buffering: reject on Content-Length, and
+  // read a body without one through a counting reader that stops at the
+  // cap. Only then hand the bytes to the multipart parser.
+  const tooLarge = () =>
+    json(413, {
+      ok: false,
+      error: `Request body is over the ${formatBytes(MULTIPART_MAX_BYTES)} multipart cap (use the JSON mode for larger files).`,
+      hint:
+        `For files larger than ${formatBytes(MULTIPART_MAX_BYTES)}, use the JSON mode (up to ${formatBytes(ATTACHMENT_MAX_BYTES)}). POST application/json {filename, mime_type} to this same endpoint and follow the returned next_step.`,
+    });
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MULTIPART_BODY_MAX_BYTES) return tooLarge();
+  const raw = await readBodyCapped(request, MULTIPART_BODY_MAX_BYTES);
+  if (raw === "too_large") return tooLarge();
+
   let formData: FormData;
   try {
-    formData = await request.formData();
+    formData = await new Response(raw, {
+      headers: { "content-type": request.headers.get("content-type") ?? "" },
+    }).formData();
   } catch {
     return json(400, {
       ok: false,

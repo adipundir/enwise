@@ -16,6 +16,8 @@ import { toolError } from "@/lib/mcp/errors";
 export interface EnwiseCtx {
   userId: string;
   tokenId: string;
+  /** Client IP bucket (lib/net/clientIp), for per-IP rate limits. */
+  ip?: string;
 }
 
 /**
@@ -36,18 +38,18 @@ export function authInfoForCtx(
     token: rawToken,
     clientId: ctx.tokenId,
     scopes: [],
-    extra: { userId: ctx.userId, tokenId: ctx.tokenId },
+    extra: { userId: ctx.userId, tokenId: ctx.tokenId, ip: ctx.ip },
   };
 }
 
 export function ctxFromAuthInfo(authInfo: AuthInfo | undefined): EnwiseCtx {
   const extra = authInfo?.extra as
-    | { userId?: string; tokenId?: string }
+    | { userId?: string; tokenId?: string; ip?: string }
     | undefined;
   if (!extra?.userId || !extra?.tokenId) {
     throw new Error("MCP tool handler missing user context");
   }
-  return { userId: extra.userId, tokenId: extra.tokenId };
+  return { userId: extra.userId, tokenId: extra.tokenId, ip: extra.ip };
 }
 
 export type ResolveBusinessResult =

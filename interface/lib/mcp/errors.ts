@@ -35,6 +35,7 @@ export type ErrorCode =
   | "mismatch"
   | "wrong_business"
   | "stale_proof"
+  | "rate_limited"
   | "internal_error";
 
 export interface ToolErrorBody {
@@ -92,5 +93,12 @@ export function zodToToolError(err: z.ZodError): CallToolResult {
       code: i.code,
       message: i.message,
     })),
+  });
+}
+
+/** Tool error for a tripped rate limit (lib/rateLimit.ts). */
+export function rateLimitedToolError(retryAfterSec: number): CallToolResult {
+  return toolError("rate_limited", `Rate limit reached. Try again in about ${Math.ceil(retryAfterSec / 60)} minute(s).`, {
+    hint: "Tell the user the limit was hit and when it resets. Do not retry in a loop.",
   });
 }

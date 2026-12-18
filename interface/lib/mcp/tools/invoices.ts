@@ -28,7 +28,8 @@ import { trackServer } from "@/lib/umami-server";
 import { withIdempotency } from "@/lib/idempotency";
 import { SUPPORTED_CHAIN_IDS } from "@/lib/web3/chain";
 import { ctxFromAuthInfo, scopeFromCtx } from "@/lib/mcp/context";
-import { toolError, toolOk, zodToToolError, type ErrorCode } from "@/lib/mcp/errors";
+import { rateLimitedToolError, toolError, toolOk, zodToToolError, type ErrorCode } from "@/lib/mcp/errors";
+import { RULES, rateLimit } from "@/lib/rateLimit";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const uuid = z.string().uuid();
@@ -889,6 +890,15 @@ export function registerInvoiceTools(server: McpServer) {
       if (!__s.ok) return __s.error;
       const ctx = __s.scoped;
       const d = parsed.data;
+      // Anti-abuse: sends per hour and recipients per day per account, plus
+      // sends per hour per IP. (to defaults to the client's one address.)
+      const recipients = (d.to?.length || 1) + (d.cc?.length ?? 0) + (d.bcc?.length ?? 0);
+      const limited = await rateLimit([
+        { rule: RULES.emailUser, subject: ctx.userId },
+        { rule: RULES.emailRecipientsUser, subject: ctx.userId, cost: recipients },
+        ...(ctx.ip ? [{ rule: RULES.emailIp, subject: ctx.ip }] : []),
+      ]);
+      if (!limited.ok) return rateLimitedToolError(limited.retryAfterSec);
       const result = await withIdempotency<SendInvoiceOutcome>(
         ctx,
         "send_invoice",

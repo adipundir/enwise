@@ -246,6 +246,13 @@
       "when": 1783728000000,
       "tag": "0034_payment_intents",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1783814400000,
+      "tag": "0035_rate_limit_hits",
+      "breakpoints": true
     }
   ]
 }

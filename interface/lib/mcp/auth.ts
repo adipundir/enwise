@@ -1,5 +1,6 @@
 import { authInfoForCtx, type EnwiseCtx } from "@/lib/mcp/context";
 import { resolveBearer } from "@/lib/tokens";
+import { ipSubject } from "@/lib/net/clientIp";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 
 const BEARER_RE = /^Bearer\s+(.+)$/i;
@@ -21,11 +22,12 @@ export async function authenticateMcpRequest(
     return { ok: false, response: unauthorized("invalid_token") };
   }
 
+  const ctx: EnwiseCtx = { ...resolved, ip: ipSubject(request.headers) };
   return {
     ok: true,
-    ctx: resolved,
+    ctx,
     rawToken,
-    authInfo: authInfoForCtx(resolved, rawToken),
+    authInfo: authInfoForCtx(ctx, rawToken),
   };
 }
 

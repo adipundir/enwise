@@ -25,6 +25,7 @@ import { after } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { createPublicClient } from "viem";
 import { db } from "@/lib/db";
+import { RULES, ipSubject, rateLimit, tooManyRequests } from "@/lib/rateLimit";
 import { invoicePayments, paymentIntents } from "@/lib/db/schema";
 import { recordOnchainPayment } from "@/lib/invoices";
 import { sendPaymentReceivedEmails } from "@/lib/email/sendPaymentReceived";
@@ -66,6 +67,13 @@ async function handle(
   req: NextRequest,
   { slug }: { slug: string },
 ): Promise<Response> {
+  // Public endpoint: limit per client IP and per invoice link.
+  const limited = await rateLimit([
+    { rule: RULES.payConfirmIp, subject: ipSubject(req.headers) },
+    { rule: RULES.payConfirmSlug, subject: slug.slice(0, 64) },
+  ]);
+  if (!limited.ok) return tooManyRequests(limited);
+
   const body = (await req.json().catch(() => null)) as Body | null;
   if (!body || !isTxHash(body.txHash)) return fail(400, "invalid txHash");
   const txHash = body.txHash.toLowerCase() as Hex;

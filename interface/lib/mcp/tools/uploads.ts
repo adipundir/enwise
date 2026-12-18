@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ctxFromAuthInfo } from "@/lib/mcp/context";
-import { toolError, toolOk, zodToToolError } from "@/lib/mcp/errors";
+import { rateLimitedToolError, toolError, toolOk, zodToToolError } from "@/lib/mcp/errors";
+import { RULES, rateLimit } from "@/lib/rateLimit";
 import {
   ATTACHMENT_MAX_BYTES,
   presignAttachmentUpload,
@@ -69,6 +70,12 @@ export function registerUploadTools(server: McpServer) {
       const parsed = z.object(inputShape).safeParse(args);
       if (!parsed.success) return zodToToolError(parsed.error);
       const ctx = ctxFromAuthInfo(extra.authInfo);
+
+      const limited = await rateLimit([
+        { rule: RULES.uploadUser, subject: ctx.userId },
+        ...(ctx.ip ? [{ rule: RULES.uploadIp, subject: ctx.ip }] : []),
+      ]);
+      if (!limited.ok) return rateLimitedToolError(limited.retryAfterSec);
 
       const result = await presignAttachmentUpload({
         userId: ctx.userId,

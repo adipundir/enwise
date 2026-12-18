@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { RULES, ipSubject, rateLimit } from "@/lib/rateLimit";
 import { auth, signIn } from "@/auth";
 import { Landing } from "@/components/landing";
 import { SignInModalShell } from "./SignInModalShell";
@@ -11,13 +13,20 @@ export const metadata: Metadata = {
   robots: { index: false, follow: true },
 };
 
+// Server-action sign-ins start the OAuth flow without going through
+// /api/auth/signin, so they are counted here against the same per-IP rule.
+async function enforceSignInLimit() {
+  const r = await rateLimit([{ rule: RULES.authIp, subject: ipSubject(await headers()) }]);
+  if (!r.ok) redirect("/signin?error=RateLimited");
+}
+
 export default async function SignInPage({
   searchParams,
 }: {
-  searchParams: Promise<{ callbackUrl?: string }>;
+  searchParams: Promise<{ callbackUrl?: string; error?: string }>;
 }) {
   const session = await auth();
-  const { callbackUrl } = await searchParams;
+  const { callbackUrl, error } = await searchParams;
 
   // Open-redirect guard: only accept same-origin paths.
   // Reject absolute URLs (`https://…`), protocol-relative (`//…`), and
@@ -35,11 +44,13 @@ export default async function SignInPage({
 
   async function signInWithGitHub() {
     "use server";
+    await enforceSignInLimit();
     await signIn("github", { redirectTo });
   }
 
   async function signInWithGoogle() {
     "use server";
+    await enforceSignInLimit();
     await signIn("google", { redirectTo });
   }
 
@@ -57,6 +68,12 @@ export default async function SignInPage({
             Welcome to enwise
           </h1>
         </div>
+
+        {error === "RateLimited" ? (
+          <p className="mt-6 text-sm text-amber-400">
+            Too many sign-in attempts from your network. Please wait a few minutes and try again.
+          </p>
+        ) : null}
 
         <div className="mt-8 space-y-2.5">
           <form action={signInWithGitHub}>

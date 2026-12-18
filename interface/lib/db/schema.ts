@@ -672,6 +672,23 @@ export const idempotencyKeys = pgTable(
   ],
 );
 
+// Fixed-window rate-limit counters (lib/rateLimit.ts). key is
+// "<rule>:<subject>" (account id, invoice slug or IP bucket); one row per
+// key per window. Old windows are swept periodically.
+
+export const rateLimitHits = pgTable(
+  "rate_limit_hits",
+  {
+    key: text("key").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.key, t.windowStart] }),
+    index("rate_limit_hits_window_idx").on(t.windowStart),
+  ],
+);
+
 // Type exports. consumers should import inferred types from here
 
 export type User = typeof users.$inferSelect;

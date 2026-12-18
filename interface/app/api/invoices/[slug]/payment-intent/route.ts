@@ -16,6 +16,7 @@ import { randomInt } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { RULES, ipSubject, rateLimit, tooManyRequests } from "@/lib/rateLimit";
 import { paymentIntents } from "@/lib/db/schema";
 import { loadPayableInvoice, pickChain } from "@/lib/payments/payable";
 import {
@@ -47,6 +48,13 @@ async function handle(
   req: NextRequest,
   { slug }: { slug: string },
 ): Promise<Response> {
+  // Public endpoint: limit per client IP and per invoice link.
+  const limited = await rateLimit([
+    { rule: RULES.payIntentIp, subject: ipSubject(req.headers) },
+    { rule: RULES.payIntentSlug, subject: slug.slice(0, 64) },
+  ]);
+  if (!limited.ok) return tooManyRequests(limited);
+
   const body = (await req.json().catch(() => null)) as Body | null;
   if (!body || !isHexAddress(body.payerAddress)) {
     return NextResponse.json({ error: "invalid payerAddress" }, { status: 400 });

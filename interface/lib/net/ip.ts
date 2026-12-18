@@ -71,7 +71,7 @@ export function isBlockedIp(addr: string): boolean {
 }
 
 /** Expand an IPv6 literal to its eight 16-bit words (null if malformed). */
-function expandIpv6(addr: string): number[] | null {
+export function expandIpv6(addr: string): number[] | null {
   let s = addr.toLowerCase();
   // Trailing dotted-quad (::ffff:1.2.3.4) -> two hex words.
   const dotted = s.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/);

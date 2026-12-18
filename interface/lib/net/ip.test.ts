@@ -53,3 +53,15 @@ test("checkUrl enforces https, default port, no credentials, public literal host
   assert.equal(checkUrl("file:///etc/passwd").ok, false);
   assert.equal(checkUrl("https://example.com/logo.png").ok, true);
 });
+
+test("rate-limit IP buckets: IPv4 as-is, IPv6 by /64, mapped as IPv4", async () => {
+  const { ipBucket, clientIp } = await import("./clientIp");
+  assert.equal(ipBucket("203.0.113.9"), "203.0.113.9");
+  assert.equal(ipBucket("2001:db8:abcd:12:1:2:3:4"), "2001:db8:abcd:12::/64");
+  assert.equal(ipBucket("2001:db8:abcd:12::ffff"), "2001:db8:abcd:12::/64");
+  assert.equal(ipBucket("::ffff:198.51.100.7"), "198.51.100.7");
+  assert.equal(ipBucket("garbage"), "unknown");
+  const h = new Headers({ "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "5.6.7.8" });
+  assert.equal(clientIp(h), "1.2.3.4");
+  assert.equal(clientIp(new Headers({ "x-forwarded-for": "5.6.7.8, 10.0.0.1" })), "5.6.7.8");
+});
