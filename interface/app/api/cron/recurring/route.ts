@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { runDueNow } from "@/lib/recurring";
 import type { NextRequest } from "next/server";
 
@@ -6,30 +7,21 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Vercel Cron entry point. fires daily at 09:00 UTC per vercel.json.
- *
- * Auth: Vercel sets the `x-vercel-cron` header on legitimate cron invocations
- * AND sends `Authorization: Bearer <CRON_SECRET>`. We require both.
+ * Daily recurring-invoice run. Called at 09:00 UTC by the `cron` service in
+ * the self-hosted compose stack with `Authorization: Bearer <CRON_SECRET>`.
  */
 export async function GET(req: NextRequest): Promise<Response> {
   const expected = process.env.CRON_SECRET;
-  const authHeader = req.headers.get("authorization") ?? "";
-  const vercelHeader = req.headers.get("x-vercel-cron");
-
-  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-  const presentedSecret = bearerMatch?.[1]?.trim();
-
   if (!expected) {
     return json(503, {
       ok: false,
       error: "CRON_SECRET is not configured on this server.",
     });
   }
-  if (!vercelHeader && presentedSecret !== expected) {
-    return json(401, { ok: false, error: "unauthorized" });
-  }
-  if (vercelHeader && presentedSecret !== expected) {
-    // Vercel cron header present but secret wrong. suspicious.
+
+  const authHeader = req.headers.get("authorization") ?? "";
+  const presented = authHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
+  if (!secretMatches(presented, expected)) {
     return json(401, { ok: false, error: "unauthorized" });
   }
 
@@ -44,6 +36,13 @@ export async function GET(req: NextRequest): Promise<Response> {
     results,
   };
   return json(200, summary);
+}
+
+/** Constant-time compare (hash both sides so lengths always match). */
+function secretMatches(presented: string, expected: string): boolean {
+  const a = createHash("sha256").update(presented).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }
 
 function json(status: number, body: unknown): Response {

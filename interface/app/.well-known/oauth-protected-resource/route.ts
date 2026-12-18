@@ -10,7 +10,10 @@ import type { NextRequest } from "next/server";
  * and points clients at the dashboard for token issuance.
  */
 export function GET(req: NextRequest): Response {
-  const baseUrl = `${req.nextUrl.protocol}//${req.nextUrl.host}`;
+  // Behind the tunnel the server listens on 0.0.0.0:3000, so the request
+  // URL is not the public origin. Prefer the configured public base URL.
+  const configured = (process.env.PUBLIC_BASE_URL ?? process.env.AUTH_URL ?? "").replace(/\/+$/, "");
+  const baseUrl = configured || `${req.nextUrl.protocol}//${req.nextUrl.host}`;
   return Response.json(
     {
       resource: `${baseUrl}/api/mcp`,

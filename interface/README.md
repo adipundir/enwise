@@ -137,7 +137,7 @@ OAuth callbacks: `https://enwise.app/api/auth/callback/github` and `.../google`.
 
 ### Health check
 
-`GET /api/health` returns `{ ok, db_ok, latency_ms, version, timestamp }`. Use it for uptime monitors.
+`GET /api/health` returns `{ ok, db_ok }` with 200 (database reachable) or 503. Use it for uptime monitors.
 
 ## Project layout
 
@@ -168,7 +168,6 @@ lib/
 
 auth.ts               # Auth.js v5 config (Google + GitHub + Drizzle adapter + DB sessions)
 drizzle.config.ts     # Drizzle Kit config
-vercel.json           # cron schedule
 ```
 
 ## Phase status
@@ -180,6 +179,6 @@ vercel.json           # cron schedule
 - [x] **Phase 4**. invoices, atomic numbering, public share, PDF rendering
 - [x] **Phase 5**. `send_invoice` via Resend with PDF attachment
 - [x] **Phase 6**. analytics (client summary, revenue, outstanding)
-- [x] **Phase 7**. recurring invoices + Vercel cron
+- [x] **Phase 7**. recurring invoices + daily cron
 - [x] **Phase 8 (audit pass)**. SSRF guard, send idempotency, paid badge, dashboard overview, `/api/health`
 - [x] **Phase 9**. wallet payments. USDC on Base via WalletConnect / Reown, per-business receiving wallet, bank-account tools, server-side payment confirmation
