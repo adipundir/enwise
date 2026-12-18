@@ -5,7 +5,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { customAlphabet } from "nanoid";
 import { db } from "@/lib/db";
 import { apiTokens } from "@/lib/db/schema";
@@ -40,10 +40,17 @@ function isValidFormat(raw: string): boolean {
 // request) AND an AES-256-GCM ciphertext of the raw token (used so the
 // dashboard can show the user their key on revisit without forcing a rotate).
 //
+// The ciphertext now only exists until the user reveals the key once
+// (revealTokenOnce clears it) and is never stored for keys minted by
+// rotation, which are shown once in the rotate response instead. So a
+// ciphertext at rest is only ever a not-yet-revealed signup key.
+//
 // Threat model:
 //   - DB leak alone → attacker has nonce + ciphertext but not the key (which
-//     lives in TOKEN_ENC_KEY env var, set on Vercel, never written to the DB).
-//     They can't decrypt anything.
+//     lives in the TOKEN_ENC_KEY env var, never written to the DB). They
+//     can't decrypt anything. On the self-hosted box the env file and the
+//     database share a host, so root on that host can decrypt any
+//     still-unrevealed key; keep .env out of unencrypted backups.
 //   - Env var leak alone → attacker has the key but no ciphertext to decrypt.
 //   - Both leak together → all tokens exposed. This is the inherent ceiling
 //     of any encrypt-at-rest scheme; that's why the two stores are kept
@@ -133,9 +140,16 @@ export function isEncryptionConfigured(): boolean {
   return readEncKey() !== null;
 }
 
+/** New keys expire after a year unless rotated earlier. Keys minted before
+ *  expiry existed have expires_at NULL and keep working until rotated. */
+export const TOKEN_TTL_DAYS = 365;
+
 export async function createToken(params: {
   createdByUserId: string;
   name: string;
+  /** Keep an encrypted copy so the dashboard can reveal it ONCE. Only for
+   *  the signup key, which the user hasn't seen yet. */
+  retrievable?: boolean;
 }) {
   const raw = generateRawToken();
   const [row] = await db
@@ -145,56 +159,100 @@ export async function createToken(params: {
       name: params.name,
       tokenHash: hashToken(raw),
       tokenPrefix: tokenPrefix(raw),
-      tokenEncrypted: encryptRawToken(raw),
+      tokenEncrypted: params.retrievable ? encryptRawToken(raw) : null,
+      expiresAt: new Date(Date.now() + TOKEN_TTL_DAYS * 86_400_000),
     })
     .returning();
   return { raw, token: row! };
 }
 
-/**
- * Fetch the active (non-revoked) token for a user. Returns the displayable
- * raw token if encryption is configured AND the row was created after
- * encrypt-at-rest was enabled. Otherwise returns just the prefix.
- */
-export async function getActiveToken(userId: string): Promise<{
+export type ApiKeyInfo = {
   tokenId: string;
   tokenPrefix: string;
-  /** Decrypted raw token, when available. null for legacy hash-only rows or
-   *  if TOKEN_ENC_KEY isn't configured on this server. */
-  rawToken: string | null;
-} | null> {
+  createdAt: Date;
+  lastUsedAt: Date | null;
+  expiresAt: Date | null;
+  expired: boolean;
+  /** The signup key has not been revealed yet and can be shown once. */
+  revealable: boolean;
+};
+
+/** The user's current (newest non-revoked) key, without the secret. */
+export async function getActiveKeyInfo(userId: string): Promise<ApiKeyInfo | null> {
   const [row] = await db
     .select({
       id: apiTokens.id,
       tokenPrefix: apiTokens.tokenPrefix,
       tokenEncrypted: apiTokens.tokenEncrypted,
+      createdAt: apiTokens.createdAt,
+      lastUsedAt: apiTokens.lastUsedAt,
+      expiresAt: apiTokens.expiresAt,
     })
     .from(apiTokens)
-    .where(
-      and(eq(apiTokens.createdByUserId, userId), isNull(apiTokens.revokedAt)),
-    )
+    .where(and(eq(apiTokens.createdByUserId, userId), isNull(apiTokens.revokedAt)))
     .orderBy(desc(apiTokens.createdAt))
     .limit(1);
   if (!row) return null;
-  const rawToken = row.tokenEncrypted
-    ? decryptStoredToken(row.tokenEncrypted)
-    : null;
-  return { tokenId: row.id, tokenPrefix: row.tokenPrefix, rawToken };
+  return {
+    tokenId: row.id,
+    tokenPrefix: row.tokenPrefix,
+    createdAt: row.createdAt,
+    lastUsedAt: row.lastUsedAt,
+    expiresAt: row.expiresAt,
+    expired: row.expiresAt !== null && row.expiresAt.getTime() <= Date.now(),
+    revealable: row.tokenEncrypted !== null && isEncryptionConfigured(),
+  };
 }
 
-export async function listTokens(userId: string) {
-  return db
-    .select({
-      id: apiTokens.id,
-      name: apiTokens.name,
-      tokenPrefix: apiTokens.tokenPrefix,
-      lastUsedAt: apiTokens.lastUsedAt,
-      revokedAt: apiTokens.revokedAt,
-      createdAt: apiTokens.createdAt,
-    })
-    .from(apiTokens)
-    .where(eq(apiTokens.createdByUserId, userId))
-    .orderBy(desc(apiTokens.createdAt));
+/**
+ * Show the user's current key one time: decrypt it and drop the stored
+ * ciphertext in the same transaction, so it can never be shown again.
+ * Returns null when there is nothing left to reveal.
+ */
+export async function revealTokenOnce(userId: string): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ id: apiTokens.id, tokenEncrypted: apiTokens.tokenEncrypted })
+      .from(apiTokens)
+      .where(and(eq(apiTokens.createdByUserId, userId), isNull(apiTokens.revokedAt)))
+      .orderBy(desc(apiTokens.createdAt))
+      .limit(1)
+      .for("update");
+    if (!row?.tokenEncrypted) return null;
+    const raw = decryptStoredToken(row.tokenEncrypted);
+    if (!raw) return null;
+    await tx.update(apiTokens).set({ tokenEncrypted: null }).where(eq(apiTokens.id, row.id));
+    return raw;
+  });
+}
+
+/** Revoke every active key of the user. Returns how many were revoked. */
+export async function revokeAllTokens(userId: string): Promise<number> {
+  const rows = await db
+    .update(apiTokens)
+    .set({ revokedAt: new Date(), tokenEncrypted: null })
+    .where(and(eq(apiTokens.createdByUserId, userId), isNull(apiTokens.revokedAt)))
+    .returning({ id: apiTokens.id });
+  return rows.length;
+}
+
+/** Revoke all of the user's keys and mint a new one. The raw key is
+ *  returned once and not stored retrievably. */
+export async function rotateToken(userId: string): Promise<{ raw: string; info: ApiKeyInfo }> {
+  await revokeAllTokens(userId);
+  const created = await createToken({ createdByUserId: userId, name: "Default" });
+  return {
+    raw: created.raw,
+    info: {
+      tokenId: created.token.id,
+      tokenPrefix: created.token.tokenPrefix,
+      createdAt: created.token.createdAt,
+      lastUsedAt: null,
+      expiresAt: created.token.expiresAt,
+      expired: false,
+      revealable: false,
+    },
+  };
 }
 
 export async function revokeToken(params: {
@@ -203,7 +261,7 @@ export async function revokeToken(params: {
 }) {
   await db
     .update(apiTokens)
-    .set({ revokedAt: new Date() })
+    .set({ revokedAt: new Date(), tokenEncrypted: null })
     .where(
       and(
         eq(apiTokens.id, params.tokenId),
@@ -228,7 +286,11 @@ export async function resolveBearer(raw: string): Promise<{
     })
     .from(apiTokens)
     .where(
-      and(eq(apiTokens.tokenHash, hash), isNull(apiTokens.revokedAt)),
+      and(
+        eq(apiTokens.tokenHash, hash),
+        isNull(apiTokens.revokedAt),
+        or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, new Date())),
+      ),
     )
     .limit(1);
 

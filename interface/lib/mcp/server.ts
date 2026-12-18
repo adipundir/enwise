@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerAnalyticsTools } from "@/lib/mcp/tools/analytics";
+import { registerApiKeyTools } from "@/lib/mcp/tools/apiKeys";
 import { registerBankAccountTools } from "@/lib/mcp/tools/bank_accounts";
 import { registerBusinessTools } from "@/lib/mcp/tools/business";
 import { registerClientTools } from "@/lib/mcp/tools/clients";
@@ -150,6 +151,7 @@ Each error includes a \`hint\` string. Relay the hint to the user; don't rephras
   registerAnalyticsTools(server);
   registerRecurringTools(server);
   registerUploadTools(server);
+  registerApiKeyTools(server);
 
   return server;
 }

@@ -42,16 +42,16 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
     async createUser({ user }) {
       if (!user.id) return;
-      // Mint the user's API token at signup time so it's encrypted from
-      // creation. New accounts always have a retrievable token on first
-      // dashboard load.
+      // Mint the user's API key at signup. It's kept encrypted only until
+      // the user reveals it once on the dashboard (see revealTokenOnce);
+      // after that only its hash remains.
       //
       // We deliberately do NOT auto-create a business here — the MCP
       // layer handles the "no businesses" case with a structured
       // `no_businesses` error that points Claude at `create_business`,
       // and auto-seeding a placeholder like "Aditya's Business" tends to
       // leak onto a real invoice when the user forgets to rename it.
-      await createToken({ createdByUserId: user.id, name: "Default" });
+      await createToken({ createdByUserId: user.id, name: "Default", retrievable: true });
     },
   },
 });

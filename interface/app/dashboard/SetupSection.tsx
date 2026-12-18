@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { track } from "@/lib/umami";
+import { revealApiKey, revokeApiKeys, rotateApiKey, type KeyActionResult } from "./actions";
+import type { SerializedKeyInfo } from "./keyInfo";
+
+/** Stands in for the key in copyable commands until the user reveals or
+ *  rotates it. The real key is never part of the page HTML. */
+const KEY_PLACEHOLDER = "YOUR_ENWISE_API_KEY";
 
 type AgentId = "claude-code" | "cursor" | "anti-gravity" | "windsurf" | "claude-ai";
 
@@ -57,18 +63,18 @@ function buildWindsurfConfig(rawToken: string, mcpUrl: string): string {
 }
 
 export function SetupSection({
-  initialRawToken,
+  keyInfo,
   mcpUrl,
   hasInvoices,
 }: {
-  initialRawToken: string | null;
+  keyInfo: SerializedKeyInfo | null;
   mcpUrl: string;
   hasInvoices: boolean;
 }) {
   const [agent, setAgent] = useState<AgentId>("claude-code");
   const [expanded, setExpanded] = useState(!hasInvoices);
-
-  const rawToken = initialRawToken;
+  // Only ever set from a reveal/rotate action response, held in memory.
+  const [rawToken, setRawToken] = useState<string | null>(null);
 
   const isTerminalAgent = agent === "claude-code";
   const isPromptAgent = agent === "cursor" || agent === "anti-gravity";
@@ -137,6 +143,8 @@ export function SetupSection({
         </div>
       </div>
 
+      <ApiKeyPanel initialInfo={keyInfo} rawToken={rawToken} onRawToken={setRawToken} />
+
       {!expanded ? null : isTerminalAgent ? (
         <TerminalInstallSteps rawToken={rawToken} mcpUrl={mcpUrl} />
       ) : isPromptAgent ? (
@@ -151,7 +159,7 @@ export function SetupSection({
             </p>
             <div className="mt-auto pt-8">
               <CopyButton
-                command={payloadFor(rawToken ?? "")}
+                command={payloadFor(rawToken ?? KEY_PLACEHOLDER)}
                 label={primaryLabel}
                 copiedLabel={primaryLabel.replace(/^Copy/, "Copied")}
               />
@@ -204,14 +212,16 @@ function TerminalInstallSteps({
   rawToken: string | null;
   mcpUrl: string;
 }) {
-  const c = buildClaudeCodeCommands(rawToken ?? "", mcpUrl);
+  const c = buildClaudeCodeCommands(rawToken ?? KEY_PLACEHOLDER, mcpUrl);
   return (
     <div className="grid gap-px overflow-hidden rounded-xl border border-zinc-900 bg-zinc-900 md:grid-cols-3">
       <div className="flex flex-col bg-[#0a0a0a] p-6 sm:p-8">
         <StepKicker n="01" title="Install enwise MCP" />
         <p className="mt-4 text-sm leading-relaxed text-zinc-400">
           Click to copy, then paste the command into your terminal and run it.
-          Your key is already embedded.
+          {rawToken
+            ? " Your key is already embedded."
+            : ` Reveal or rotate your key above first, or replace ${KEY_PLACEHOLDER} yourself.`}
         </p>
         <div className="mt-auto pt-6">
           <CopyButton
@@ -251,7 +261,7 @@ function PromptInstallSteps({
   rawToken: string | null;
   mcpUrl: string;
 }) {
-  const token = rawToken ?? "";
+  const token = rawToken ?? KEY_PLACEHOLDER;
   const prompt =
     agent === "cursor"
       ? buildCursorPrompt(token, mcpUrl)
@@ -285,6 +295,128 @@ function PromptInstallSteps({
           . It will walk you through your business profile and first client.
         </p>
       </div>
+    </div>
+  );
+}
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return "never";
+  return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+function ApiKeyPanel({
+  initialInfo,
+  rawToken,
+  onRawToken,
+}: {
+  initialInfo: SerializedKeyInfo | null;
+  rawToken: string | null;
+  onRawToken: (t: string | null) => void;
+}) {
+  const [info, setInfo] = useState(initialInfo);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  function run(action: () => Promise<KeyActionResult>, confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const r = await action();
+        if (!r.ok) {
+          setError(r.error);
+          return;
+        }
+        setInfo(r.info);
+        onRawToken(r.rawToken);
+      } catch {
+        setError("Something went wrong. Reload the page and try again.");
+      }
+    });
+  }
+
+  const btn =
+    "rounded-md border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900 disabled:cursor-not-allowed disabled:opacity-50";
+
+  return (
+    <div className="rounded-xl border border-zinc-900 bg-[#0a0a0a] p-6 sm:p-8">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="text-xs font-mono uppercase tracking-widest text-zinc-600">API key</div>
+          <p className="mt-3 font-mono text-sm text-zinc-200">
+            {info ? `${info.tokenPrefix}…` : "No active key"}
+          </p>
+          {info ? (
+            <p className="mt-1 text-xs text-zinc-500">
+              Created {fmtDate(info.createdAt)} · Last used {fmtDate(info.lastUsedAt)} ·{" "}
+              {info.expired ? (
+                <span className="text-amber-400">Expired {fmtDate(info.expiresAt)}</span>
+              ) : info.expiresAt ? (
+                <>Expires {fmtDate(info.expiresAt)}</>
+              ) : (
+                <>No expiry</>
+              )}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {info?.revealable && !rawToken ? (
+            <button type="button" className={btn} disabled={pending} onClick={() => run(revealApiKey)}>
+              Show key (once)
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={btn}
+            disabled={pending}
+            onClick={() =>
+              run(
+                rotateApiKey,
+                info
+                  ? "Rotate your API key? The current key stops working right away. Agents using it need the new key."
+                  : undefined,
+              )
+            }
+          >
+            {info ? "Rotate key" : "Create key"}
+          </button>
+          {info ? (
+            <button
+              type="button"
+              className={btn}
+              disabled={pending}
+              onClick={() =>
+                run(
+                  revokeApiKeys,
+                  "Revoke your API key? Every agent using it loses access until you create a new key.",
+                )
+              }
+            >
+              Revoke
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {rawToken ? (
+        <div className="mt-5 space-y-3">
+          <p className="text-xs text-amber-400">
+            Copy this key now. It won&apos;t be shown again; if you lose it, rotate to get a new one.
+          </p>
+          <div className="break-all rounded-md border border-zinc-800 bg-[#070707] p-3 font-mono text-xs text-zinc-200">
+            {rawToken}
+          </div>
+          <div className="max-w-xs">
+            <CopyButton command={rawToken} label="Copy key" copiedLabel="Key copied" />
+          </div>
+        </div>
+      ) : (
+        <p className="mt-5 text-xs leading-relaxed text-zinc-500">
+          For your security the key is only shown once, when it&apos;s created or rotated. The setup
+          commands below use {KEY_PLACEHOLDER} until you reveal or rotate it here.
+        </p>
+      )}
+      {error ? <p className="mt-3 text-xs text-red-400">{error}</p> : null}
     </div>
   );
 }

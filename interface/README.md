@@ -6,11 +6,11 @@ An MCP server for running an invoicing business entirely through natural languag
 
 - **MCP server** at `/api/mcp`. Claude calls tools to create invoices, manage clients, send emails, and more.
 - **Public invoice page** at `/i/[slug]`. shareable link for recipients with a downloadable PDF.
-- **Web dashboard** at `/dashboard`. exists for sign-in, API token generation, and a quick overview of what Claude has done. Everything else happens in Claude.
+- **Web dashboard** at `/dashboard`. exists for sign-in, the API key (shown once on creation or rotation, with rotate and revoke; keys expire after a year), and a quick overview of what Claude has done. Everything else happens in Claude.
 - **Attachment uploads** via presigned PUT. Claude calls `request_attachment_upload`, gets a 30-min scoped URL, PUTs bytes directly to the S3-compatible file store (files.enwise.app). The user's API token never leaves the MCP server, bytes never traverse our function.
 - **Wallet payments.** The hosted invoice page renders a Pay-with-USDC button (`PayWithWalletButton`) that connects a wallet via WalletConnect / Reown and sends USDC on Base (mainnet `8453`, testnet Base Sepolia `84532`). Clicking Pay first creates a payment intent (`/api/invoices/[slug]/payment-intent`) that fixes the chain, token, recipient, payer wallet and an exact amount (outstanding plus a random sub-cent reference); `/api/invoices/[slug]/confirm-payment` then only accepts a transfer that matches that intent exactly and was mined inside its time window (see `lib/payments/onchain.ts`). Merchants set their receiving wallet per business (`evm_wallet_address`).
 
-48 MCP tools shipped: `whoami`, business profile (3), clients (6), products (6), invoices (16), bank accounts (5), analytics (3), recurring (7), uploads (1). Share links, PDFs, and emails are automatic.
+49 MCP tools shipped: `whoami`, business profile (3), clients (6), products (6), invoices (16), bank accounts (5), analytics (3), recurring (7), uploads (1), `revoke_api_key`. Share links, PDFs, and emails are automatic.
 
 ## Local development
 
@@ -120,7 +120,7 @@ Runtime variables live in `/opt/enwise/.env` on the server (root, mode 600), plu
 | Variable | Where from |
 |---|---|
 | `AUTH_SECRET` | `openssl rand -base64 32` |
-| `TOKEN_ENC_KEY` | `openssl rand -base64 32`. Encrypts API tokens at rest. Set once and never rotate without re-issuing tokens. |
+| `TOKEN_ENC_KEY` | `openssl rand -base64 32`. Encrypts the signup API key until the user reveals it once. Changing it only makes unrevealed signup keys unrevealable (users can rotate). |
 | `AUTH_URL` | `https://enwise.app` |
 | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | GitHub OAuth app (create a separate app or add the prod callback to the existing one) |
 | `AUTH_GOOGLE_ID` / `AUTH_GOOGLE_SECRET` | Google OAuth client (add prod callback + origin) |

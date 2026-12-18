@@ -253,6 +253,13 @@
       "when": 1783814400000,
       "tag": "0035_rate_limit_hits",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1783900800000,
+      "tag": "0036_api_token_expiry",
+      "breakpoints": true
     }
   ]
 }

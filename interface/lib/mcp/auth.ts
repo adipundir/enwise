@@ -35,7 +35,7 @@ function unauthorized(code: "missing_bearer" | "invalid_token"): Response {
   const message =
     code === "missing_bearer"
       ? "Missing Authorization: Bearer <token> header"
-      : "Invalid or revoked API token";
+      : "Invalid, expired or revoked API token. Rotate it on the enwise dashboard.";
   // Point clients (Claude Code, etc.) at our OAuth Protected Resource
   // Metadata document so their reconnect flow doesn't 404 on discovery.
   const baseUrl = process.env.PUBLIC_BASE_URL ?? process.env.AUTH_URL ?? "";

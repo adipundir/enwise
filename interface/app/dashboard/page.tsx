@@ -6,12 +6,8 @@ import { businesses, clients, invoices } from "@/lib/db/schema";
 import { auth } from "@/auth";
 import { invoiceShareUrl } from "@/lib/invoices";
 import { formatMoney, addAmounts } from "@/lib/money";
-import {
-  createToken,
-  getActiveToken,
-  isEncryptionConfigured,
-  revokeToken,
-} from "@/lib/tokens";
+import { getActiveKeyInfo } from "@/lib/tokens";
+import { serializeKeyInfo } from "./keyInfo";
 import { SetupSection } from "./SetupSection";
 import { OutstandingStat, OUTSTANDING_HIDDEN_COOKIE } from "./OutstandingStat";
 import { CopyLinkButton } from "./CopyLinkButton";
@@ -40,35 +36,10 @@ export default async function DashboardHome({
     | undefined;
   const userId = user?.id;
 
-  // createToken runs in auth.ts on signup, so any user reaching this page
-  // should already have an encrypted token. The lazy create below stays as
-  // a defensive fallback for two cases:
-  //   - No active token at all (signup hook misfired).
-  //   - An active token exists but its ciphertext is null, so getActiveToken
-  //     can't return a displayable raw value. This happens for tokens minted
-  //     before TOKEN_ENC_KEY was configured (or while it was misconfigured).
-  //     Those users can never copy their key, so mint a fresh encrypted one
-  //     and revoke the stale row. Guard the re-mint on isEncryptionConfigured:
-  //     if the key is still absent the new token would also be undisplayable,
-  //     and we'd churn a fresh token on every dashboard load.
-  let bootstrapRawToken: string | null = null;
-  if (userId) {
-    const active = await getActiveToken(userId);
-    const needsRotate =
-      !active || (active.rawToken === null && isEncryptionConfigured());
-    if (needsRotate) {
-      if (active) {
-        await revokeToken({ userId, tokenId: active.tokenId });
-      }
-      const created = await createToken({
-        createdByUserId: userId,
-        name: "Default",
-      });
-      bootstrapRawToken = created.raw;
-    } else {
-      bootstrapRawToken = active.rawToken;
-    }
-  }
+  // The API key is never rendered into this page. The client component
+  // gets only its metadata; the raw key comes back once from the reveal /
+  // rotate server actions (./actions.ts). Existing keys keep working.
+  const keyInfo = userId ? serializeKeyInfo(await getActiveKeyInfo(userId)) : null;
 
   // All businesses this user owns. The dashboard only renders the name
   // and uses the row count for the Businesses stat; avoid pulling the
@@ -197,7 +168,7 @@ export default async function DashboardHome({
       </section>
 
       <SetupSection
-        initialRawToken={bootstrapRawToken}
+        keyInfo={keyInfo}
         mcpUrl={mcpUrl}
         hasInvoices={allInvoices.length > 0}
       />

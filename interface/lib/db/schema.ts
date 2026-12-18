@@ -183,14 +183,16 @@ export const apiTokens = pgTable(
     name: text("name").notNull(),
     tokenHash: text("token_hash").notNull(),
     tokenPrefix: text("token_prefix").notNull(),
-    /** AES-256-GCM ciphertext as base64(nonce || ct || authTag). Decrypted
-     *  with TOKEN_ENC_KEY env var (NOT in the DB) so the dashboard can show
-     *  the user their key on revisit without forcing a rotate. Nullable for
-     *  back-compat with rows created before encrypt-at-rest was enabled —
-     *  those still authenticate via tokenHash, just can't be displayed. */
+    /** AES-256-GCM ciphertext as base64(nonce || ct || authTag), decrypted
+     *  with the TOKEN_ENC_KEY env var (NOT in the DB). Only kept until the
+     *  dashboard reveals the key once (then set to NULL); rotated keys are
+     *  never stored this way. Authentication only uses tokenHash. */
     tokenEncrypted: text("token_encrypted"),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    /** Keys stop authenticating after this. NULL = no expiry (keys minted
+     *  before expiry existed). */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

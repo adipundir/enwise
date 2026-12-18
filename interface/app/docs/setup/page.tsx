@@ -62,9 +62,11 @@ export default function SetupDocsPage() {
             body={
               <>
                 <p>
-                  Your key is minted and shown once on the dashboard the first
-                  time you sign in. Copy it then; it&apos;s never shown again.
-                  If you lost it, rotate from the dashboard to mint a new one.
+                  Your key is shown once on the dashboard: click Show key the
+                  first time you sign in and copy it then; it&apos;s never shown
+                  again. If you lose it or think it leaked, click Rotate key on
+                  the dashboard to revoke it and get a new one. Keys expire after
+                  a year.
                 </p>
               </>
             }
