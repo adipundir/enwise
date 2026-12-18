@@ -1,51 +1,50 @@
 /**
  * POST /api/invoices/:slug/confirm-payment
  *
- * Called by the share page after the payer signs a stablecoin transfer to the
- * merchant's wallet via their connected wallet. We verify on-chain that the
- * transaction happened on a chain this invoice accepts, targets that chain's
- * stablecoin (USDC, or USDT on Ethereum mainnet), hits the merchant's wallet,
- * and clears the outstanding balance. Only then do we mark the invoice paid.
+ * Body: { txHash, chainId, intentId }.
  *
- * The chain is the source of truth — we never trust the client's claim that
- * "this tx is mine," we verify directly via the chain's RPC. Idempotent on
- * (chainId, txHash) so the page can safely retry / users can refresh.
+ * Called by the share page after the payer's wallet sent the transfer that a
+ * payment intent (POST ./payment-intent) asked for. We verify on-chain, via
+ * our own RPC, that the transaction:
+ *   - succeeded on the intent's chain,
+ *   - contains a Transfer log from the intent's stablecoin contract, from the
+ *     intent's payer wallet, to the intent's recipient (the invoice's
+ *     merchant wallet), for exactly the intent's amount (outstanding balance
+ *     plus a random sub-cent reference),
+ *   - was mined after the invoice was created and inside the intent's window
+ *     (not before the intent existed, not after it expired),
+ *   - covers the invoice's current outstanding balance,
+ *   - and that the hash isn't already credited to another invoice and the
+ *     intent wasn't consumed by a different hash.
+ * Only then is the payment recorded and the invoice marked paid. See
+ * lib/payments/onchain.ts. Idempotent per (chainId, txHash) for this invoice.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
 import { after } from "next/server";
-import { eq } from "drizzle-orm";
-import {
-  createPublicClient,
-  decodeEventLog,
-  erc20Abi,
-} from "viem";
+import { and, eq } from "drizzle-orm";
+import { createPublicClient } from "viem";
 import { db } from "@/lib/db";
-import { businesses, invoices } from "@/lib/db/schema";
+import { invoicePayments, paymentIntents } from "@/lib/db/schema";
 import { recordOnchainPayment } from "@/lib/invoices";
-import { addAmounts } from "@/lib/money";
 import { sendPaymentReceivedEmails } from "@/lib/email/sendPaymentReceived";
+import { loadPayableInvoice } from "@/lib/payments/payable";
 import {
-  defaultSelectedChainId,
-  isSupportedChainId,
-  resolveAcceptedChainIds,
-  resolveChain,
-  transportFor,
-} from "@/lib/web3/chain";
+  MATCH_ERRORS,
+  decimalToTokenUnits,
+  isTxHash,
+  matchTransferToIntent,
+  tokenUnitsToDecimal,
+  type Hex,
+} from "@/lib/payments/onchain";
+import { isSupportedChainId, resolveChain, transportFor } from "@/lib/web3/chain";
 
-const REQUIRED_CONFIRMATIONS = 1n;
+const REQUIRED_CONFIRMATIONS = 1;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const runtime = "nodejs";
 
-type Body = { txHash?: unknown; chainId?: unknown };
-
-function isHexAddress(s: unknown): s is `0x${string}` {
-  return typeof s === "string" && /^0x[a-fA-F0-9]{40}$/.test(s);
-}
-
-function isTxHash(s: unknown): s is `0x${string}` {
-  return typeof s === "string" && /^0x[a-fA-F0-9]{64}$/.test(s);
-}
+type Body = { txHash?: unknown; chainId?: unknown; intentId?: unknown };
 
 export async function POST(
   req: NextRequest,
@@ -59,87 +58,58 @@ export async function POST(
   }
 }
 
+function fail(status: number, error: string, extra?: Record<string, unknown>) {
+  return NextResponse.json({ error, ...extra }, { status });
+}
+
 async function handle(
   req: NextRequest,
   { slug }: { slug: string },
 ): Promise<Response> {
   const body = (await req.json().catch(() => null)) as Body | null;
-  if (!body || !isTxHash(body.txHash)) {
-    return NextResponse.json({ error: "invalid txHash" }, { status: 400 });
+  if (!body || !isTxHash(body.txHash)) return fail(400, "invalid txHash");
+  const txHash = body.txHash.toLowerCase() as Hex;
+  if (typeof body.intentId !== "string" || !UUID_RE.test(body.intentId)) {
+    // Older page builds confirmed without an intent. Those can't be bound
+    // to this invoice, so they're refused; a reload gets the current page.
+    return fail(409, "payment request missing. Reload the invoice page and try again.");
   }
-  const txHash = body.txHash;
+  const intentId = body.intentId;
 
-  const [invoice] = await db
-    .select()
-    .from(invoices)
-    .where(eq(invoices.shareSlug, slug));
-  if (!invoice) {
-    return NextResponse.json({ error: "invoice not found" }, { status: 404 });
-  }
-  if (invoice.status === "paid") {
+  const loaded = await loadPayableInvoice(slug);
+  if (!loaded.ok) return fail(loaded.status, loaded.error);
+  if ("alreadyPaid" in loaded) {
     return NextResponse.json({ ok: true, alreadyPaid: true });
   }
-  if (invoice.status === "void") {
-    return NextResponse.json({ error: "invoice is void" }, { status: 409 });
+  const { invoice, outstandingDecimal } = loaded.value;
+
+  const [intent] = await db
+    .select()
+    .from(paymentIntents)
+    .where(and(eq(paymentIntents.id, intentId), eq(paymentIntents.invoiceId, invoice.id)));
+  if (!intent || !isSupportedChainId(intent.chainId)) {
+    return fail(404, "unknown payment request");
   }
-  if (invoice.currency.toUpperCase() !== "USD") {
-    return NextResponse.json({ error: "invoice currency is not USD" }, { status: 409 });
+  if (body.chainId !== undefined && body.chainId !== intent.chainId) {
+    return fail(409, "chain does not match the payment request");
+  }
+  if (intent.consumedTxHash && intent.consumedTxHash !== txHash) {
+    return fail(409, "this payment request was already completed by another transaction");
   }
 
-  // Merchant wallet + preferred chain. Wallet falls back to live business
-  // if no snapshot. Chain is always live — merchants who switch chains
-  // expect outstanding invoices to be payable on the new chain immediately.
-  let merchantWallet: `0x${string}` | null = null;
-  if (isHexAddress(invoice.businessEvmWalletAddressSnapshot)) {
-    merchantWallet = invoice.businessEvmWalletAddressSnapshot.toLowerCase() as `0x${string}`;
-  }
-  const [biz] = await db
-    .select({
-      wallet: businesses.evmWalletAddress,
-      paymentChainId: businesses.paymentChainId,
-      acceptedChainIds: businesses.acceptedChainIds,
-    })
-    .from(businesses)
-    .where(eq(businesses.id, invoice.businessId));
-  if (!merchantWallet && isHexAddress(biz?.wallet)) {
-    merchantWallet = biz!.wallet!.toLowerCase() as `0x${string}`;
-  }
-  if (!merchantWallet) {
-    return NextResponse.json(
-      { error: "merchant wallet not configured on this invoice" },
-      { status: 409 },
-    );
+  // Cheap pre-check before touching the RPC: one hash pays one invoice.
+  const [used] = await db
+    .select({ invoiceId: invoicePayments.invoiceId })
+    .from(invoicePayments)
+    .where(and(eq(invoicePayments.chainId, intent.chainId), eq(invoicePayments.txHash, txHash)));
+  if (used && used.invoiceId !== invoice.id) {
+    return fail(409, "this transaction has already been used to pay another invoice");
   }
 
-  // The payer chose which chain to pay on. Verify it's one this merchant
-  // actually accepts for this invoice — never trust the client's chain claim.
-  // Resolution mirrors the share page (invoice override → business set →
-  // preferred-chain fallback). A missing chainId (older client) defaults to
-  // the merchant's preferred chain, preserving the old single-chain behavior.
-  const accepted = resolveAcceptedChainIds({
-    invoiceAccepted: invoice.acceptedChainIds,
-    businessAccepted: biz?.acceptedChainIds ?? null,
-    businessPreferred: biz?.paymentChainId ?? null,
-  });
-  let chosenChainId: number;
-  if (body.chainId === undefined) {
-    chosenChainId = defaultSelectedChainId(accepted, biz?.paymentChainId ?? null);
-  } else if (
-    isSupportedChainId(body.chainId) &&
-    accepted.includes(body.chainId)
-  ) {
-    chosenChainId = body.chainId;
-  } else {
-    return NextResponse.json(
-      {
-        error: "chain not accepted for this invoice",
-        accepted_chain_ids: accepted,
-      },
-      { status: 409 },
-    );
+  const resolved = resolveChain(intent.chainId);
+  if (resolved.tokenAddress.toLowerCase() !== intent.tokenAddress) {
+    return fail(409, "payment request token no longer matches this chain");
   }
-
-  const resolved = resolveChain(chosenChainId);
   const publicClient = createPublicClient({
     chain: resolved.chain,
     transport: transportFor(resolved),
@@ -149,99 +119,72 @@ async function handle(
   try {
     receipt = await publicClient.waitForTransactionReceipt({
       hash: txHash,
-      confirmations: Number(REQUIRED_CONFIRMATIONS),
+      confirmations: REQUIRED_CONFIRMATIONS,
       timeout: 60_000,
     });
   } catch (e) {
     console.error("[confirm-payment] waitForTransactionReceipt failed:", e);
-    return NextResponse.json(
-      { error: "transaction not found or timed out" },
-      { status: 502 },
-    );
+    return fail(502, "transaction not found or timed out");
   }
-
   if (receipt.status !== "success") {
-    return NextResponse.json({ error: "transaction reverted on-chain" }, { status: 409 });
+    return fail(409, "transaction reverted on-chain");
   }
 
-  // Parse the receipt for a stablecoin Transfer to the merchant on the expected
-  // chain. We accept the tx if any log is (a) emitted by the chain's stablecoin
-  // contract and (b) a Transfer with to=merchantWallet.
-  let transferredAmount = 0n;
-  let fromAddress: `0x${string}` | null = null;
-  for (const log of receipt.logs) {
-    if (log.address.toLowerCase() !== resolved.tokenAddress.toLowerCase()) continue;
-    try {
-      const decoded = decodeEventLog({
-        abi: erc20Abi,
-        data: log.data,
-        topics: log.topics,
-      });
-      if (decoded.eventName !== "Transfer") continue;
-      const { to, from, value } = decoded.args as {
-        from: `0x${string}`;
-        to: `0x${string}`;
-        value: bigint;
-      };
-      if (to.toLowerCase() === merchantWallet.toLowerCase()) {
-        transferredAmount += value;
-        if (!fromAddress) fromAddress = from;
-      }
-    } catch {
-      // Non-Transfer log on the stablecoin contract — ignore.
-    }
+  let blockTime: Date;
+  try {
+    const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+    blockTime = new Date(Number(block.timestamp) * 1000);
+  } catch (e) {
+    console.error("[confirm-payment] getBlock failed:", e);
+    return fail(502, "could not read the transaction's block");
   }
 
-  if (transferredAmount === 0n) {
-    return NextResponse.json(
-      {
-        error: `transaction does not transfer ${resolved.tokenSymbol} to the merchant wallet`,
-      },
-      { status: 409 },
-    );
-  }
+  const match = matchTransferToIntent({
+    intent: {
+      tokenAddress: intent.tokenAddress,
+      recipientAddress: intent.recipientAddress,
+      payerAddress: intent.payerAddress,
+      amountUnits: intent.amountUnits,
+      createdAt: intent.createdAt,
+      expiresAt: intent.expiresAt,
+    },
+    logs: receipt.logs,
+    blockTime,
+    invoiceIssuedAt: invoice.createdAt,
+  });
+  if (!match.ok) return fail(409, MATCH_ERRORS[match.reason]);
 
-  const outstandingDecimal = addAmounts(invoice.total, `-${invoice.amountPaid}`);
   const outstandingUnits = decimalToTokenUnits(outstandingDecimal, resolved.tokenDecimals);
-  if (transferredAmount < outstandingUnits) {
-    return NextResponse.json(
-      {
-        error: "transferred amount is less than outstanding",
-        outstanding_units: outstandingUnits.toString(),
-        transferred_units: transferredAmount.toString(),
-      },
-      { status: 409 },
-    );
+  if (match.value < outstandingUnits) {
+    return fail(409, "transferred amount is less than outstanding", {
+      outstanding_units: outstandingUnits.toString(),
+      transferred_units: match.value.toString(),
+    });
   }
-
-  // Cap at outstanding so a tx with multiple Transfer logs (e.g. a DEX
-  // route that happens to land in the merchant wallet) or an honest
-  // over-payment can't inflate amount_paid past invoice.total. The merchant
-  // still receives any excess on-chain; the books just reflect the invoice.
-  const creditedUnits =
-    transferredAmount > outstandingUnits ? outstandingUnits : transferredAmount;
-  const amountDecimal = tokenUnitsToDecimal(creditedUnits, resolved.tokenDecimals);
 
   const result = await recordOnchainPayment({
     invoiceId: invoice.id,
     chainId: resolved.chainId,
     txHash,
     paymentMethod: "direct_transfer",
-    // On-chain Transfer.from is the canonical payer. Don't accept a payer
-    // field from the request body — that was advisory and would let a
-    // client put a fake address into emails / receipts.
-    payerAddress: fromAddress,
-    amount: amountDecimal,
+    // On-chain Transfer.from (== the intent's payer) is the canonical payer.
+    payerAddress: match.from.toLowerCase(),
+    amount: tokenUnitsToDecimal(match.value, resolved.tokenDecimals),
     currency: "USD",
-    paidAt: new Date(),
+    paidAt: blockTime,
+    intentId: intent.id,
   });
+  if (!result.ok) {
+    return fail(result.code === "intent_invalid" ? 404 : 409, result.message);
+  }
 
   if (!result.alreadyRecorded) {
+    const credited = result.credited;
     after(async () => {
       try {
         await sendPaymentReceivedEmails({
           invoiceId: invoice.id,
-          amount: amountDecimal,
+          amount: credited,
           currency: "USD",
           txHash,
           chainId: resolved.chainId,
@@ -257,24 +200,4 @@ async function handle(
     alreadyRecorded: result.alreadyRecorded,
     invoiceStatus: result.invoiceStatus,
   });
-}
-
-function decimalToTokenUnits(decimal: string, decimals: number): bigint {
-  const negative = decimal.startsWith("-");
-  const body = negative ? decimal.slice(1) : decimal;
-  const [intPart, decPart = ""] = body.split(".");
-  const padded = decPart.padEnd(decimals, "0").slice(0, decimals);
-  const units = BigInt(intPart || "0") * 10n ** BigInt(decimals) + BigInt(padded || "0");
-  return negative ? -units : units;
-}
-
-function tokenUnitsToDecimal(units: bigint, decimals: number): string {
-  // raw → 2-decimal string (truncate, don't round — we err in the merchant's
-  // favor by only crediting full cents).
-  const divisor = 10n ** BigInt(decimals);
-  const whole = units / divisor;
-  const fractional = units % divisor;
-  const centsDivisor = divisor / 100n;
-  const cents = fractional / centsDivisor;
-  return `${whole}.${cents.toString().padStart(2, "0")}`;
 }

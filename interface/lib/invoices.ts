@@ -8,6 +8,7 @@ import {
   invoiceLineItems,
   invoicePayments,
   invoices,
+  paymentIntents,
   type Invoice,
   type InvoiceLineItem,
   type InvoicePayment,
@@ -1373,115 +1374,187 @@ export async function listInvoicePayments(
 //
 // recordOnchainPayment is the entry point for chain-verified payments
 // (direct ERC-20 transfers from a payer's wallet to the merchant's wallet).
-// The chain itself is the authority — anyone who can submit a (chainId, txHash)
-// pair we've already verified gets the invoice marked paid. Idempotent on
-// (chainId, txHash): re-submitting the same tx returns the existing record.
+// The caller (confirm-payment) has already matched the transfer to a payment
+// intent for this invoice (lib/payments/onchain.ts). This records it in one
+// transaction: locks the invoice and intent rows, refuses a tx hash already
+// credited to a different invoice or an intent already consumed by another
+// hash, then inserts the payment, consumes the intent and updates the
+// invoice. Idempotent on (chainId, txHash) for the same invoice.
 
 export type RecordOnchainPaymentInput = {
   invoiceId: string;
   chainId: number;
+  /** Lowercased 0x hash. */
   txHash: string;
   paymentMethod: "direct_transfer" | "manual";
   payerAddress: string | null;
+  /** Amount received (2-decimal string). Credited up to the outstanding
+   *  balance at the time of recording. */
   amount: string;
   currency: string;
   paidAt: Date;
+  intentId: string | null;
 };
 
-export type RecordOnchainPaymentResult = {
-  alreadyRecorded: boolean;
-  payment: InvoicePayment;
-  invoiceStatus: "sent" | "paid";
-};
+export type RecordOnchainPaymentResult =
+  | {
+      ok: true;
+      alreadyRecorded: boolean;
+      payment: InvoicePayment;
+      /** Amount credited to the invoice by this call ("0.00" on a replay). */
+      credited: string;
+      invoiceStatus: "sent" | "paid";
+    }
+  | {
+      ok: false;
+      code:
+        | "tx_used_by_other_invoice"
+        | "intent_invalid"
+        | "intent_consumed"
+        | "invoice_not_payable";
+      message: string;
+    };
 
 export async function recordOnchainPayment(
   input: RecordOnchainPaymentInput,
 ): Promise<RecordOnchainPaymentResult> {
-  // Single-roundtrip idempotent insert. The unique index on (chain_id, tx_hash)
-  // means a concurrent second call hits the conflict path; we then re-SELECT
-  // the row inserted by the winning call and report alreadyRecorded.
-  const [inserted] = await db
-    .insert(invoicePayments)
-    .values({
-      invoiceId: input.invoiceId,
-      chainId: input.chainId,
-      txHash: input.txHash,
-      paymentMethod: input.paymentMethod,
-      payerAddress: input.payerAddress,
-      amount: input.amount,
-      currency: input.currency,
-      paidAt: input.paidAt,
-    })
-    .onConflictDoNothing({
-      target: [invoicePayments.chainId, invoicePayments.txHash],
-    })
-    .returning();
-
-  if (!inserted) {
-    // Another caller won the race. Look up the row they inserted and
-    // return the same shape as the steady-state idempotent retry path.
-    const [existing] = await db
+  const txHash = input.txHash.toLowerCase();
+  return db.transaction(async (tx) => {
+    const [inv] = await tx
       .select()
-      .from(invoicePayments)
-      .where(
-        and(
-          eq(invoicePayments.chainId, input.chainId),
-          eq(invoicePayments.txHash, input.txHash),
-        ),
-      );
-    if (!existing) {
-      throw new Error(
-        "Concurrent invoice_payment insert vanished after ON CONFLICT.",
-      );
-    }
-    const [inv] = await db
-      .select({ status: invoices.status })
       .from(invoices)
-      .where(eq(invoices.id, existing.invoiceId));
-    return {
-      alreadyRecorded: true,
-      payment: existing,
-      invoiceStatus: inv?.status === "paid" ? "paid" : "sent",
+      .where(eq(invoices.id, input.invoiceId))
+      .for("update");
+    if (!inv) throw new Error(`Invoice ${input.invoiceId} missing.`);
+
+    const findExisting = async () => {
+      const [row] = await tx
+        .select()
+        .from(invoicePayments)
+        .where(
+          and(
+            eq(invoicePayments.chainId, input.chainId),
+            eq(invoicePayments.txHash, txHash),
+          ),
+        );
+      return row ?? null;
     };
-  }
 
-  const [inv] = await db
-    .select()
-    .from(invoices)
-    .where(eq(invoices.id, input.invoiceId));
-  if (!inv) throw new Error(`Invoice ${input.invoiceId} missing.`);
+    const replay = (existing: InvoicePayment): RecordOnchainPaymentResult =>
+      existing.invoiceId === inv.id
+        ? {
+            ok: true,
+            alreadyRecorded: true,
+            payment: existing,
+            credited: "0.00",
+            invoiceStatus: inv.status === "paid" ? "paid" : "sent",
+          }
+        : {
+            ok: false,
+            code: "tx_used_by_other_invoice",
+            message: "this transaction has already been used to pay another invoice",
+          };
 
-  const newAmountPaid = addAmounts(inv.amountPaid, input.amount);
-  const fullyPaid = Number(addAmounts(inv.total, `-${newAmountPaid}`)) <= 0;
+    const existing = await findExisting();
+    if (existing) return replay(existing);
 
-  await db
-    .update(invoices)
-    .set({
-      status: fullyPaid ? "paid" : inv.status,
-      amountPaid: newAmountPaid,
-      paidAt: fullyPaid ? input.paidAt : inv.paidAt,
-      updatedAt: new Date(),
-    })
-    .where(eq(invoices.id, inv.id));
+    if (inv.status !== "sent" || inv.deletedAt || !inv.shareEnabled) {
+      return {
+        ok: false,
+        code: "invoice_not_payable",
+        message: `invoice is ${inv.status === "paid" ? "already paid" : "not payable"}`,
+      };
+    }
 
-  await db.insert(invoiceEvents).values({
-    invoiceId: inv.id,
-    eventType: fullyPaid ? "paid" : "partial_paid",
-    actor: "chain",
-    metadata: {
-      payment_id: inserted.id,
-      chain_id: input.chainId,
-      tx_hash: input.txHash,
-      method: input.paymentMethod,
-      amount: input.amount,
-    },
+    if (input.intentId) {
+      const [intent] = await tx
+        .select()
+        .from(paymentIntents)
+        .where(eq(paymentIntents.id, input.intentId))
+        .for("update");
+      if (!intent || intent.invoiceId !== inv.id || intent.chainId !== input.chainId) {
+        return { ok: false, code: "intent_invalid", message: "unknown payment request" };
+      }
+      if (intent.consumedTxHash && intent.consumedTxHash !== txHash) {
+        return {
+          ok: false,
+          code: "intent_consumed",
+          message: "this payment request was already completed by another transaction",
+        };
+      }
+    }
+
+    const outstanding = addAmounts(inv.total, `-${inv.amountPaid}`);
+    const credited =
+      Number(addAmounts(input.amount, `-${outstanding}`)) > 0 ? outstanding : input.amount;
+
+    const [inserted] = await tx
+      .insert(invoicePayments)
+      .values({
+        invoiceId: inv.id,
+        chainId: input.chainId,
+        txHash,
+        paymentMethod: input.paymentMethod,
+        payerAddress: input.payerAddress,
+        amount: credited,
+        currency: input.currency,
+        paidAt: input.paidAt,
+        intentId: input.intentId,
+      })
+      .onConflictDoNothing({
+        target: [invoicePayments.chainId, invoicePayments.txHash],
+      })
+      .returning();
+    if (!inserted) {
+      // A concurrent request recorded this hash first (possibly against a
+      // different invoice). Report it the same way as the pre-check.
+      const raced = await findExisting();
+      if (!raced) throw new Error("Concurrent invoice_payment insert vanished after ON CONFLICT.");
+      return replay(raced);
+    }
+
+    if (input.intentId) {
+      await tx
+        .update(paymentIntents)
+        .set({ consumedTxHash: txHash, consumedAt: new Date() })
+        .where(eq(paymentIntents.id, input.intentId));
+    }
+
+    const newAmountPaid = addAmounts(inv.amountPaid, credited);
+    const fullyPaid = Number(addAmounts(inv.total, `-${newAmountPaid}`)) <= 0;
+
+    await tx
+      .update(invoices)
+      .set({
+        status: fullyPaid ? "paid" : inv.status,
+        amountPaid: newAmountPaid,
+        paidAt: fullyPaid ? input.paidAt : inv.paidAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(invoices.id, inv.id));
+
+    await tx.insert(invoiceEvents).values({
+      invoiceId: inv.id,
+      eventType: fullyPaid ? "paid" : "partial_paid",
+      actor: "chain",
+      metadata: {
+        payment_id: inserted.id,
+        intent_id: input.intentId,
+        chain_id: input.chainId,
+        tx_hash: txHash,
+        method: input.paymentMethod,
+        amount: credited,
+      },
+    });
+
+    return {
+      ok: true,
+      alreadyRecorded: false,
+      payment: inserted,
+      credited,
+      invoiceStatus: fullyPaid ? "paid" : "sent",
+    };
   });
-
-  return {
-    alreadyRecorded: false,
-    payment: inserted,
-    invoiceStatus: fullyPaid ? "paid" : "sent",
-  };
 }
 
 /**
@@ -1663,12 +1736,16 @@ export async function duplicateInvoice(
 // ---------- Mark viewed (public page) ----------
 
 export async function markInvoiceViewed(slug: string) {
+  // Same visibility as getInvoiceBySlug: a disabled or deleted link must not
+  // be stamped as viewed.
   await db
     .update(invoices)
     .set({ viewedAt: new Date() })
     .where(
       and(
         eq(invoices.shareSlug, slug),
+        eq(invoices.shareEnabled, true),
+        isNull(invoices.deletedAt),
         isNull(invoices.viewedAt),
       ),
     );

@@ -1,7 +1,9 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   char,
+  check,
   date,
   index,
   integer,
@@ -561,9 +563,56 @@ export const invoiceEvents = pgTable(
   (t) => [index("invoice_events_invoice_idx").on(t.invoiceId)],
 );
 
+// Payment intents. The share page creates one when the payer clicks Pay,
+// before the wallet signs anything. It fixes the exact transfer we will
+// accept for this invoice: chain, token contract, recipient wallet, payer
+// wallet and an exact amount in token base units. The amount is the
+// outstanding balance plus a random sub-cent "reference" (1..9999 units of
+// a 6-decimal stablecoin, i.e. under $0.01) so an unrelated transfer to the
+// merchant's public wallet can't match it by accident or by design.
+// confirm-payment then only accepts a Transfer log that matches the intent
+// exactly and was mined inside the intent's time window. See
+// lib/payments/onchain.ts.
+
+export const paymentIntents = pgTable(
+  "payment_intents",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "cascade" }),
+    chainId: integer("chain_id").notNull(),
+    /** Lowercased 0x address of the stablecoin contract. */
+    tokenAddress: text("token_address").notNull(),
+    /** Lowercased 0x address the transfer must go to (merchant wallet). */
+    recipientAddress: text("recipient_address").notNull(),
+    /** Lowercased 0x address the transfer must come from (connected wallet). */
+    payerAddress: text("payer_address").notNull(),
+    /** Exact token base units the transfer must carry. */
+    amountUnits: bigint("amount_units", { mode: "bigint" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    /** The transfer must be mined before this time. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedTxHash: text("consumed_tx_hash"),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("payment_intents_invoice_idx").on(t.invoiceId, t.createdAt),
+    uniqueIndex("payment_intents_consumed_tx_idx")
+      .on(t.chainId, t.consumedTxHash)
+      .where(sql`${t.consumedTxHash} is not null`),
+  ],
+);
+
 // Onchain payments against an invoice. One row per confirmed payment; an
 // invoice can have multiple if partial payments come in. Records direct
 // ERC-20 transfers from a payer's wallet to the merchant's wallet address.
+//
+// tx_hash is always stored lowercased (CHECK below) so the unique index on
+// (chain_id, tx_hash) can't be sidestepped by resubmitting the same hash in
+// a different letter case: one transaction pays at most one invoice.
 
 export const invoicePayments = pgTable(
   "invoice_payments",
@@ -583,10 +632,16 @@ export const invoicePayments = pgTable(
     recordedAt: timestamp("recorded_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /** The payment intent this transfer satisfied. Null for rows recorded
+     *  before intents existed. */
+    intentId: uuid("intent_id").references(() => paymentIntents.id, {
+      onDelete: "set null",
+    }),
   },
   (t) => [
     uniqueIndex("invoice_payments_tx_idx").on(t.chainId, t.txHash),
     index("invoice_payments_invoice_idx").on(t.invoiceId),
+    check("invoice_payments_tx_hash_lower", sql`${t.txHash} = lower(${t.txHash})`),
   ],
 );
 
@@ -620,6 +675,7 @@ export const idempotencyKeys = pgTable(
 // Type exports. consumers should import inferred types from here
 
 export type User = typeof users.$inferSelect;
+export type PaymentIntent = typeof paymentIntents.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Business = typeof businesses.$inferSelect;
 export type NewBusiness = typeof businesses.$inferInsert;

@@ -239,6 +239,13 @@
       "when": 1783641600000,
       "tag": "0033_bank_beneficiary_upi",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1783728000000,
+      "tag": "0034_payment_intents",
+      "breakpoints": true
     }
   ]
 }

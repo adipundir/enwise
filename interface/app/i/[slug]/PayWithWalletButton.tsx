@@ -69,7 +69,25 @@ type Phase =
   | { kind: "confirming"; txHash: `0x${string}` }
   | { kind: "verifying"; txHash: `0x${string}` }
   | { kind: "paid"; txHash: `0x${string}` }
-  | { kind: "error"; message: string };
+  | {
+      kind: "error";
+      message: string;
+      /** Set once a transfer was sent: the payer must retry verification,
+       *  never pay a second time. */
+      retry?: VerifyArgs;
+    };
+
+type VerifyArgs = { txHash: `0x${string}`; intentId: string; chainId: number };
+
+/** Server-issued payment terms (POST /api/invoices/:slug/payment-intent). */
+type Intent = {
+  intentId: string;
+  chainId: number;
+  tokenAddress: `0x${string}`;
+  recipient: `0x${string}`;
+  /** Exact base units to send: outstanding + a sub-cent payment reference. */
+  amountUnits: string;
+};
 
 function CrossFade({ stateKey, children }: { stateKey: string; children: React.ReactNode }) {
   const [displayed, setDisplayed] = useState(children);
@@ -146,7 +164,8 @@ function PayInner({
   // wallet to switch networks. Disabled mid-transaction so we never change
   // chain under an in-flight transfer.
   async function pickChain(id: number) {
-    if (inflight || id === selectedChainId) return;
+    // After a transfer was sent, keep the pending verification on screen.
+    if (inflight || id === selectedChainId || (phase.kind === "error" && phase.retry)) return;
     setSelectedChainId(id);
     setPhase({ kind: "idle" });
     if (status === "connected" && walletChainId !== id && isSupportedChainId(id)) {
@@ -239,31 +258,59 @@ function PayInner({
   // Analytics props are the chain id and a failure stage only. Never the
   // amount, wallet address, tx hash or slug.
   async function onPay() {
+    if (!address) return;
     track("invoice-pay-submit", { chain_id: resolved.chainId });
     setPhase({ kind: "signing" });
+
+    // 1. Ask the server for this payment's exact terms. The amount carries a
+    //    random sub-cent reference that ties the transfer to this invoice.
+    let intent: Intent;
     try {
-      const txHash = await writeContractAsync({
+      const res = await fetch(`/api/invoices/${slug}/payment-intent`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chainId: resolved.chainId, payerAddress: address }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPhase({ kind: "error", message: body.error ?? "Could not start the payment." });
+        track("invoice-pay-error", { chain_id: resolved.chainId, stage: "intent" });
+        return;
+      }
+      intent = body as Intent;
+    } catch {
+      setPhase({ kind: "error", message: "Could not start the payment. Please try again." });
+      track("invoice-pay-error", { chain_id: resolved.chainId, stage: "intent" });
+      return;
+    }
+
+    // Sanity-check the server's terms against what this page shows before
+    // asking the wallet to sign anything.
+    const intentUnits = BigInt(intent.amountUnits);
+    if (
+      intent.chainId !== resolved.chainId ||
+      intent.recipient.toLowerCase() !== merchantWallet.toLowerCase() ||
+      intent.tokenAddress.toLowerCase() !== resolved.tokenAddress.toLowerCase() ||
+      intentUnits < amount ||
+      intentUnits >= amount + 10_000n
+    ) {
+      setPhase({
+        kind: "error",
+        message: "This invoice changed since the page loaded. Reload the page and try again.",
+      });
+      return;
+    }
+
+    // 2. Send exactly that transfer.
+    let txHash: `0x${string}`;
+    try {
+      txHash = await writeContractAsync({
         chainId: resolved.chainId,
         address: resolved.tokenAddress,
         abi: erc20Abi,
         functionName: "transfer",
-        args: [merchantWallet, amount],
+        args: [merchantWallet, intentUnits],
       });
-      setPhase({ kind: "confirming", txHash });
-      setPhase({ kind: "verifying", txHash });
-      const res = await fetch(`/api/invoices/${slug}/confirm-payment`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ txHash, chainId: resolved.chainId }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: "verification failed" }));
-        setPhase({ kind: "error", message: body.error ?? "verification failed" });
-        track("invoice-pay-error", { chain_id: resolved.chainId, stage: "verify" });
-        return;
-      }
-      setPhase({ kind: "paid", txHash });
-      track("invoice-paid", { chain_id: resolved.chainId });
     } catch (e) {
       if (isUserRejection(e)) {
         setPhase({ kind: "idle" });
@@ -272,6 +319,36 @@ function PayInner({
       }
       setPhase({ kind: "error", message: friendlyErrorMessage(e) });
       track("invoice-pay-error", { chain_id: resolved.chainId, stage: "wallet" });
+      return;
+    }
+
+    // 3. Have the server verify it on-chain.
+    await verify({ txHash, intentId: intent.intentId, chainId: resolved.chainId });
+  }
+
+  async function verify(args: VerifyArgs) {
+    setPhase({ kind: "verifying", txHash: args.txHash });
+    try {
+      const res = await fetch(`/api/invoices/${slug}/confirm-payment`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(args),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({ error: "verification failed" }));
+        setPhase({ kind: "error", message: body.error ?? "verification failed", retry: args });
+        track("invoice-pay-error", { chain_id: args.chainId, stage: "verify" });
+        return;
+      }
+      setPhase({ kind: "paid", txHash: args.txHash });
+      track("invoice-paid", { chain_id: args.chainId });
+    } catch {
+      setPhase({
+        kind: "error",
+        message: "Could not reach the server to verify the payment.",
+        retry: args,
+      });
+      track("invoice-pay-error", { chain_id: args.chainId, stage: "verify" });
     }
   }
 
@@ -364,11 +441,20 @@ function PayInner({
       </div>
     );
   } else {
+    const retry = phase.kind === "error" ? phase.retry : undefined;
     content = (
       <div className="flex flex-col items-end gap-1.5">
-        <RainbowButton onClick={onPay}>
-          Pay {amountDisplay} {resolved.tokenSymbol}
-        </RainbowButton>
+        {retry ? (
+          // The transfer was already sent: only offer to re-check it, never
+          // a second payment.
+          <RainbowButton onClick={() => void verify(retry)}>
+            Retry verification
+          </RainbowButton>
+        ) : (
+          <RainbowButton onClick={onPay}>
+            Pay {amountDisplay} {resolved.tokenSymbol}
+          </RainbowButton>
+        )}
         <WalletMeta
           address={address}
           chainId={selectedChainId}
