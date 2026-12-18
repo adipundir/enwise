@@ -96,3 +96,25 @@ export function isOwnFileUrl(url: string): boolean {
     return false;
   }
 }
+
+/**
+ * True when `url` is an attachment in our bucket under this user's own
+ * prefix (attachments/<userId>/<file>), as minted by the upload paths.
+ */
+export function isOwnAttachmentUrl(url: string, userId: string): boolean {
+  if (!isOwnFileUrl(url)) return false;
+  const bucket = env("S3_BUCKET")!;
+  let segments: string[];
+  try {
+    segments = new URL(url).pathname.split("/").slice(1).map(decodeURIComponent);
+  } catch {
+    return false;
+  }
+  return (
+    segments.length === 4 &&
+    segments[0] === bucket &&
+    segments[1] === "attachments" &&
+    segments[2] === userId &&
+    /^[A-Za-z0-9_-]+\.[a-z0-9]+$/.test(segments[3]!)
+  );
+}

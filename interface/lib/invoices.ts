@@ -193,6 +193,7 @@ async function resolveAttachments(
     }
     const r = await resolveAttachment({
       businessId: ctx.businessId,
+      userId: ctx.userId,
       input,
     });
     if (!r.ok) {

@@ -1,4 +1,4 @@
-import { isOwnFileUrl, putObject, storageConfigured } from "@/lib/storage/s3";
+import { isOwnAttachmentUrl, isOwnFileUrl, putObject, storageConfigured } from "@/lib/storage/s3";
 import { fileTypeFromBuffer } from "file-type";
 import { nanoid } from "nanoid";
 import { checkUrl, safeFetch } from "@/lib/net/safeFetch";
@@ -229,6 +229,10 @@ function isTrustedBlobUrl(url: string): boolean {
  */
 export async function resolveAttachment(params: {
   businessId: string;
+  /** Owner of the invoice. Attachments must live under their own
+   *  attachments/<userId>/ prefix, so one tenant can't attach (and expose
+   *  on a public invoice) another tenant's uploaded file. */
+  userId: string;
   input: AttachmentInput;
 }): Promise<AttachmentResult> {
   const { input } = params;
@@ -239,6 +243,14 @@ export async function resolveAttachment(params: {
       message:
         "attachment_url must be a URL returned by POST /api/upload (only enwise blob hosts accepted).",
       hint: 'Upload the file first: curl -X POST -H "Authorization: Bearer <TOKEN>" -F "file=@/path/to/file.pdf" https://enwise.app/api/upload — then pass the returned `url` as `attachment_url`.',
+    };
+  }
+  if (!isOwnAttachmentUrl(input.attachment_url, params.userId)) {
+    return {
+      ok: false,
+      code: "attachment_invalid_mime",
+      message: "attachment_url must be a file you uploaded with this account.",
+      hint: "Upload the file with request_attachment_upload and pass the attachment_url it returns.",
     };
   }
   return {

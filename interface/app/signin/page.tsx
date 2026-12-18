@@ -13,6 +13,26 @@ export const metadata: Metadata = {
   robots: { index: false, follow: true },
 };
 
+/**
+ * Open-redirect guard: only same-origin paths. Rejects absolute and
+ * protocol-relative URLs, backslashes (browsers treat `/\\evil.com` as
+ * `//evil.com`) and control characters, then re-checks the origin after
+ * URL parsing and returns only the normalised path.
+ */
+function safeCallbackPath(callbackUrl: string | undefined): string {
+  const fallback = "/dashboard";
+  if (!callbackUrl || !callbackUrl.startsWith("/") || callbackUrl.startsWith("//")) return fallback;
+  if (/[\\\u0000-\u001f\u007f]/.test(callbackUrl)) return fallback;
+  try {
+    const base = "https://enwise.invalid";
+    const u = new URL(callbackUrl, base);
+    if (u.origin !== base) return fallback;
+    return `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
 // Server-action sign-ins start the OAuth flow without going through
 // /api/auth/signin, so they are counted here against the same per-IP rule.
 async function enforceSignInLimit() {
@@ -28,13 +48,7 @@ export default async function SignInPage({
   const session = await auth();
   const { callbackUrl, error } = await searchParams;
 
-  // Open-redirect guard: only accept same-origin paths.
-  // Reject absolute URLs (`https://…`), protocol-relative (`//…`), and
-  // anything that doesn't start with a single `/`.
-  const safeCallback =
-    callbackUrl && callbackUrl.startsWith("/") && !callbackUrl.startsWith("//")
-      ? callbackUrl
-      : "/dashboard";
+  const safeCallback = safeCallbackPath(callbackUrl);
 
   if (session) {
     redirect(safeCallback);
