@@ -19,11 +19,13 @@ async function main() {
 
   // Drizzle's unaccent() call must be IMMUTABLE to be usable in a GENERATED column.
   // The stock unaccent() is STABLE. wrap it so the column definition is accepted.
+  // Schema-qualified: pg_restore runs with an empty search_path, and an
+  // unqualified call there fails, so clients/products could not be restored.
   await sql`
-    CREATE OR REPLACE FUNCTION immutable_unaccent(text)
+    CREATE OR REPLACE FUNCTION public.immutable_unaccent(text)
     RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT
-    AS $$ SELECT unaccent('unaccent', $1) $$
+    AS $$ SELECT public.unaccent('public.unaccent'::regdictionary, $1) $$
   `;
 
   const db = drizzle({ client: pool });
